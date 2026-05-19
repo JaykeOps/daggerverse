@@ -1,8 +1,8 @@
 import { argument, dag, Directory, File, func, object } from "@dagger.io/dagger";
 
 @object()
-export class CommitLint {
-  private lint(commitLintConfig: File) {
+export class Commitlint {
+  private lint(config: File) {
     return dag
       .container()
       .from("denoland/deno:alpine-2.7.14")
@@ -11,7 +11,7 @@ export class CommitLint {
       .withEnvVariable("DENO_DIR", "/work/.deno")
       .withEnvVariable("npm_config_cache", "/work/.npm")
       .withEnvVariable("NPM_CONFIG_CACHE", "/work/.npm")
-      .withFile("/work/commitlint.config.mjs", commitLintConfig)
+      .withFile("/work/commitlint.config.mjs", config)
       .withNewFile(
         "/work/deno.json",
         JSON.stringify(
@@ -38,9 +38,9 @@ export class CommitLint {
   @func()
   async lintMessage(
     message: string,
-    @argument({ defaultPath: "commitlint.config.mjs" }) commitLintConfig: File,
+    @argument({ defaultPath: "commitlint.config.mjs" }) config: File,
   ) {
-    return await this.lint(commitLintConfig).withExec(
+    return await this.lint(config).withExec(
       [
         "deno",
         "x",
