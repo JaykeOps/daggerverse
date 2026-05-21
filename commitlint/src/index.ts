@@ -1,3 +1,9 @@
+/**
+ * This module holds a collection of Deno based commitlint functions that validate conventional commits.
+ * 
+ * This module validates commit messages with @commitlint/cli and
+ * @commitlint/config-conventional using deno instead of node.
+ */
 import {
   argument,
   dag,
@@ -7,12 +13,7 @@ import {
   object,
 } from "@dagger.io/dagger";
 
-/**
- * This module holds a collection of Deno based commitlint functions that validate conventional commits.
- * 
- * This module validates commit messages with @commitlint/cli and
- * @commitlint/config-conventional using deno instead of node.
- */
+
 @object()
 export class Commitlint {
   private lint(config: File) {
