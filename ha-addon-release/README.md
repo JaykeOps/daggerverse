@@ -1,4 +1,4 @@
-# release
+# ha-addon-release
 
 Plans the next **Release** of a Home Assistant add-on from Conventional Commits, using
 [git-cliff](https://git-cliff.org) (`orhunp/git-cliff:2.14.2`, pinned by digest), and publishes it. Planning
@@ -7,7 +7,7 @@ publishes nothing; the apply functions carry out a plan.
 ## Plan
 
 ```bash
-dagger -m github.com/JaykeOps/daggerverse/release@<version> call \
+dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
   plan --source=. --addon=typehass json
 ```
 
@@ -97,13 +97,13 @@ an unknown `kind` fails.
 
 ```bash
 # 1. Build and push one image per architecture (needs registry write access).
-dagger -m github.com/JaykeOps/daggerverse/release@<version> call \
+dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
   plan --source=. --addon=typehass \
   publish-images --context=typehass \
     --registry-username="$GITHUB_ACTOR" --registry-password=env:GITHUB_TOKEN
 
 # 2. Only after the images exist: tag, Store commit, GitHub Release (needs contents: write).
-dagger -m github.com/JaykeOps/daggerverse/release@<version> call \
+dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
   plan --source=. --addon=typehass \
   publish --source=. --repository=owner/name --token=env:GITHUB_TOKEN
 ```
@@ -136,9 +136,9 @@ git repository (and optionally its `origin/store` branch) inside a container, ca
 and checks only the returned plan.
 
 ```bash
-dagger -m release/tests call all                          # every test
-dagger -m release/tests call fix-bumps-patch              # one test
-dagger -m release/tests functions                         # list tests
+dagger -m ha-addon-release/tests call all                          # every test
+dagger -m ha-addon-release/tests call fix-bumps-patch              # one test
+dagger -m ha-addon-release/tests functions                         # list tests
 ```
 
 To add a test, add a `@func()` method to `tests/src/index.ts` that returns `"ok"` or

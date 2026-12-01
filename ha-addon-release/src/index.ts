@@ -68,7 +68,7 @@ export class GithubRelease {
   notes = "";
 }
 
-/** Which plan a `ReleasePlan` is; see `ReleasePlan`. */
+/** Which plan a `Plan` is; see `Plan`. */
 export type PlanKind = "none" | "release" | "catch-up";
 
 /** Whether `kind` is a `PlanKind` this module knows. */
@@ -96,7 +96,7 @@ function isPlanKind(kind: string): kind is PlanKind {
  * that do not apply to a kind are empty.
  */
 @object()
-export class ReleasePlan {
+export class Plan {
   /**
    * `none`, `release` or `catch-up`: always a `PlanKind`. It is typed
    * `string` only because Dagger's TypeScript SDK can't expose a union type.
@@ -343,9 +343,9 @@ export class ReleasePlan {
 
 /** A plan with `fields` set, and the fields its `kind` and `version` imply. */
 function releasePlan(
-  fields: Partial<Omit<ReleasePlan, "kind">> & { kind: PlanKind },
-): ReleasePlan {
-  const plan = Object.assign(new ReleasePlan(), fields);
+  fields: Partial<Omit<Plan, "kind">> & { kind: PlanKind },
+): Plan {
+  const plan = Object.assign(new Plan(), fields);
   if (plan.version) plan.tag = tagOf(plan.version);
   if (plan.kind === "release") {
     plan.buildVersion = plan.version;
@@ -356,7 +356,7 @@ function releasePlan(
 }
 
 @object()
-export class Release {
+export class HaAddonRelease {
   /**
    * Plan the next Release of an add-on.
    *
@@ -383,7 +383,7 @@ export class Release {
     source: Directory,
     addon: string,
     releases?: string[],
-  ): Promise<ReleasePlan> {
+  ): Promise<Plan> {
     const git = gitContainer(source);
     const latest = await highestTag(git);
     let storeBehind = false, githubReleaseMissing = false;
@@ -441,7 +441,7 @@ async function release(
   addon: string,
   tag: string,
   earlierGithubReleases: GithubRelease[],
-): Promise<ReleasePlan> {
+): Promise<Plan> {
   const version = versionOf(tag);
   const notes = await run(cliff, RELEASE_CONFIG, [
     "--unreleased",
@@ -511,7 +511,7 @@ async function catchUp(
   tag: string,
   needsStoreCommit: boolean,
   needsGithubRelease: boolean,
-): Promise<ReleasePlan> {
+): Promise<Plan> {
   const version = versionOf(tag);
   const atTag = checkoutTag(git, tag);
   let store = dag.directory();

@@ -6,7 +6,7 @@
   },
   "dependencies": [
     {
-      "name": "release",
+      "name": "ha-addon-release",
       "source": ".."
     }
   ]

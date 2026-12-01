@@ -1,15 +1,15 @@
 /**
- * Tests for the release module's plan function.
+ * Tests for the ha-addon-release module's plan function.
  *
  * Each test builds a throwaway git repository (and optionally its Store
  * branch) inside a container, calls `plan` on it and checks only the
  * returned plan.
  *
- * Run every test with `dagger -m release/tests call all`, or a single one
- * with e.g. `dagger -m release/tests call no-tags-plans-first-release`.
+ * Run every test with `dagger -m ha-addon-release/tests call all`, or a single one
+ * with e.g. `dagger -m ha-addon-release/tests call no-tags-plans-first-release`.
  */
 import { dag, Directory, func, object } from "@dagger.io/dagger";
-import type { ReleasePlan } from "@dagger.io/dagger";
+import type { HaAddonReleasePlan as Plan } from "@dagger.io/dagger";
 import assert from "node:assert/strict";
 
 const GIT_IMAGE = "alpine/git:v2.54.1";
@@ -51,7 +51,7 @@ function repo(steps: Step[], published: Published = {}): Directory {
     })
     .join("\n");
   // One Store commit per tag, each holding repository.yaml and a config.yaml
-  // with that version, chained like the release module's own Store commits.
+  // with that version, chained like the ha-addon-release module's own Store commits.
   const store = storeTags
     .map((tag) =>
       `t=$(mktemp -d); mkdir -p "$t/${ADDON}"; cp repository.yaml "$t/"
@@ -114,16 +114,16 @@ function includes(text: string, expected: string) {
   );
 }
 
-function plan(steps: Step[], published: Published = {}): ReleasePlan {
+function plan(steps: Step[], published: Published = {}): Plan {
   const { releases } = published;
-  return dag.release().plan(
+  return dag.haAddonRelease().plan(
     repo(steps, published),
     ADDON,
     releases ? { releases } : {},
   );
 }
 
-async function storeFileList(p: ReleasePlan): Promise<string[]> {
+async function storeFileList(p: Plan): Promise<string[]> {
   return (await (await p.store()).glob("**/*"))
     .filter((f) => !f.endsWith("/"))
     .sort();
