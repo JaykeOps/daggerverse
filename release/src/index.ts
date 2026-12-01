@@ -1,12 +1,22 @@
 /**
- * Plan Releases of a Home Assistant add-on from Conventional Commits.
+ * Plan and publish Releases of a Home Assistant add-on from Conventional
+ * Commits.
  *
  * The plan function reads the git history of a source directory with
  * git-cliff and returns what the next Release would be, without publishing
- * anything.
+ * anything. The plan's apply functions (`publishImages`, `publish`) carry it
+ * out and decide nothing themselves.
  */
-import { Container, dag, Directory, func, object } from "@dagger.io/dagger";
+import {
+  Container,
+  dag,
+  Directory,
+  func,
+  object,
+  Secret,
+} from "@dagger.io/dagger";
 import { readConfig, withVersion } from "./addon.ts";
+import * as apply from "./apply.ts";
 import { releaseConfig, scanConfig } from "./cliff.ts";
 
 const GIT_CLIFF_IMAGE = "orhunp/git-cliff:2.14.2";
@@ -94,6 +104,141 @@ export class ReleasePlan {
       },
       null,
       2,
+    );
+  }
+
+  /**
+   * Build and push this plan's images, one per architecture, with
+   * `BUILD_VERSION` set to `buildVersion`. Returns the pushed references
+   * with their digests; pushes nothing when there is no Release.
+   *
+   * @param context Build context of the add-on (the directory holding its
+   * Dockerfile).
+   * @param registryUsername User to log in to the images' registry as.
+   * @param registryPassword Password or token for the registry, e.g. a
+   * `GITHUB_TOKEN` with `packages: write` for GHCR.
+   */
+  @func({ cache: "never" })
+  async publishImages(
+    context: Directory,
+    registryUsername: string,
+    registryPassword: Secret,
+  ): Promise<string[]> {
+    switch (this.kind) {
+      case "none":
+        return [];
+      case "release":
+        return await Promise.all(
+          this.images.map((image) =>
+            apply.buildAndPush(
+              context,
+              image,
+              this.buildVersion,
+              registryUsername,
+              registryPassword,
+            )
+          ),
+        );
+      default:
+        throw new Error(`publishImages: unknown plan kind "${this.kind}"`);
+    }
+  }
+
+  /**
+   * Publish this plan on GitHub, in order: push `tag` on the commit checked
+   * out in `source`, append one commit holding exactly `store` to the
+   * `store` branch (creating it on the first Release), and create the
+   * GitHub Release `tag` with `notes`. Publishes nothing when there is no
+   * Release. Run it only after `publishImages` succeeded.
+   *
+   * @param source Repository at the commit to tag, with its `.git` directory.
+   * @param repository GitHub repository, `owner/name`.
+   * @param token GitHub token with `contents: write` on `repository`.
+   */
+  @func({ cache: "never" })
+  async publish(
+    source: Directory,
+    repository: string,
+    token: Secret,
+  ): Promise<string> {
+    switch (this.kind) {
+      case "none":
+        return "no Release: nothing published";
+      case "release": {
+        const remote = `https://github.com/${repository}.git`;
+        const commit = await this.pushTag(source, remote, token);
+        const store = await this.pushStore(remote, token);
+        const url = await this.createGithubRelease(repository, token);
+        return [
+          `tagged ${commit} as ${this.tag}`,
+          `store branch at ${store}`,
+          `GitHub Release ${url}`,
+        ].join("\n");
+      }
+      default:
+        throw new Error(`publish: unknown plan kind "${this.kind}"`);
+    }
+  }
+
+  /**
+   * Push `tag` to `remote`, on the commit checked out in `source`. Never
+   * moves a tag: fails if it exists on another commit. Returns the tagged
+   * commit. One step of `publish`.
+   *
+   * @param source Repository at the commit to tag, with its `.git` directory.
+   * @param remote Git URL to push to, e.g. `https://github.com/owner/name.git`.
+   * @param token Token for HTTPS remotes.
+   */
+  @func({ cache: "never" })
+  async pushTag(
+    source: Directory,
+    remote: string,
+    token: Secret,
+  ): Promise<string> {
+    if (!this.tag) throw new Error("pushTag: the plan has no tag");
+    return await apply.pushTag(source, this.tag, remote, token);
+  }
+
+  /**
+   * Append one commit to the `store` branch of `remote` whose files are
+   * exactly `store`, creating the branch as an orphan if it doesn't exist.
+   * Fast-forward only. Returns the new commit. One step of `publish`.
+   *
+   * @param remote Git URL to push to, e.g. `https://github.com/owner/name.git`.
+   * @param token Token for HTTPS remotes.
+   */
+  @func({ cache: "never" })
+  async pushStore(remote: string, token: Secret): Promise<string> {
+    if (!this.tag) throw new Error("pushStore: the plan has no Store commit");
+    return await apply.pushStore(
+      this.store,
+      `release: ${this.tag}`,
+      remote,
+      token,
+    );
+  }
+
+  /**
+   * Create the GitHub Release `tag` with `notes` as its body; the tag must
+   * already exist on GitHub. Returns the Release's URL. One step of
+   * `publish`.
+   *
+   * @param repository GitHub repository, `owner/name`.
+   * @param token GitHub token with `contents: write` on `repository`.
+   */
+  @func({ cache: "never" })
+  async createGithubRelease(
+    repository: string,
+    token: Secret,
+  ): Promise<string> {
+    if (!this.tag) {
+      throw new Error("createGithubRelease: the plan has no GitHub Release");
+    }
+    return await apply.createGithubRelease(
+      repository,
+      this.tag,
+      this.notes,
+      token,
     );
   }
 }
