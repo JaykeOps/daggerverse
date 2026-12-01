@@ -33,9 +33,11 @@ know. Read single fields with e.g. `plan ... version`, or export the Store with
   marks it **BREAKING**.
 - A `Release-As: x.y.z` footer sets the version exactly.
 - With no tags, the first Release is `v0.1.0` and its changelog covers all history.
-- `docs`, `ci`, `chore`, `test` and `refactor` commits are left out of the changelog and
-  never cause a Release on their own. Other conventional types (`perf`, `build`, ...) bump
-  the patch version. Commits that aren't Conventional Commits are ignored.
+- Only those (`feat`, `fix`, breaking changes and `Release-As`) cause a Release. Other
+  types (`perf`, `build`, `style`, ...) wait for the next Release, and then appear in its
+  changelog under "Other changes".
+- `docs`, `ci`, `chore`, `test` and `refactor` commits are left out of the changelog
+  unless they are breaking. Commits that aren't Conventional Commits are ignored.
 
 ### Store file set
 
