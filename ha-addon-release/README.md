@@ -77,10 +77,12 @@ behind, and `none` if not. This covers:
 - A `Release-As: x.y.z` footer sets the version exactly.
 - With no tags, the first Release is `v0.1.0` and its changelog covers all history.
 - Only those (`feat`, `fix`, breaking changes and `Release-As`) cause a Release. Other
-  types (`perf`, `build`, `style`, ...) wait for the next Release, and then appear in its
-  changelog under "Other changes".
-- `docs`, `ci`, `chore`, `test` and `refactor` commits are left out of the changelog
-  unless they are breaking. Commits that aren't Conventional Commits are ignored.
+  types (`perf`, `build`, `style`, ...) wait for the next Release.
+- The changelog lists only what users notice: breaking changes, Features (`feat`), Bug
+  fixes (`fix`) and Performance (`perf`). Every other type (`docs`, `ci`, `chore`,
+  `test`, `refactor`, `build`, `style`, `revert`, ...) is left out unless it is breaking.
+  A packaging change users would notice should be a `fix`. Commits that aren't
+  Conventional Commits are ignored.
 
 ### Store file set
 
