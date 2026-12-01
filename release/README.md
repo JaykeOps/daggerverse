@@ -1,7 +1,7 @@
 # release
 
 Plans the next **Release** of a Home Assistant add-on from Conventional Commits, using
-[git-cliff](https://git-cliff.org) (`orhunp/git-cliff:2.14.2`), and publishes it. Planning
+[git-cliff](https://git-cliff.org) (`orhunp/git-cliff:2.14.2`, pinned by digest), and publishes it. Planning
 publishes nothing; the apply functions carry out a plan.
 
 ## Plan
@@ -25,12 +25,12 @@ The plan's `kind` is one of:
 - `release`: the `version` (`X.Y.Z`), `tag` (`vX.Y.Z`), `images` (one `arch`/`ref` per
   architecture in `config.yaml`, from its `image:` key, tagged `X.Y.Z`), `buildVersion`
   (the `BUILD_VERSION` build argument), `notes` (this Release's changelog section) and
-  `store` (the Store's full file set). `storeCommit` and `githubRelease` are `true`.
+  `store` (the Store's full file set). `needsStoreCommit` and `needsGithubRelease` are `true`.
   `earlierGithubReleases` lists the latest tag's GitHub Release (`tag`, `notes`) when it is
   missing, so this run creates it too; otherwise it is empty.
 - `catch-up` (bring the Store up to date): a run tagged the latest `vX.Y.Z` and failed
-  before finishing. `tag` and `version` are that tag's. `storeCommit` says the Store shows
-  an older version (then `store` is the file set as of the tag), `githubRelease` says the
+  before finishing. `tag` and `version` are that tag's. `needsStoreCommit` says the Store shows
+  an older version (then `store` is the file set as of the tag), `needsGithubRelease` says the
   tag has no GitHub Release (then `notes` is the tag's changelog section). No new tag, no
   `images`, empty `buildVersion`.
 
@@ -53,7 +53,7 @@ new version-bumping commits is the plan a `catch-up`.
 
 `--releases` never changes whether a plan is a `release` or which images it has. It only
 adds missing GitHub Releases: to `earlierGithubReleases` of a `release`, or as a
-`catch-up` (or the `githubRelease` of one) when nothing is released. So a job that leaves
+`catch-up` (or the `needsGithubRelease` of one) when nothing is released. So a job that leaves
 it out, like an images-only job, builds exactly the images a job passing it publishes.
 
 ### Tagged versions are never released again
@@ -108,13 +108,14 @@ dagger -m github.com/JaykeOps/daggerverse/release@<version> call \
   publish --source=. --repository=owner/name --token=env:GITHUB_TOKEN
 ```
 
-- `publish-images` builds `--context` for each of `images` (platform from its `arch`) with
+- `publish-images` builds `--context` for each of `images` (platform from its `arch`:
+  `amd64` or `aarch64`; other architectures fail) with
   `BUILD_VERSION=<buildVersion>` and pushes it to its `ref`. It returns the pushed refs with
   digests.
 - `publish` runs three steps in order, each also callable on its own, and creates the
   `earlierGithubReleases` just before the plan's own GitHub Release. For a `catch-up`
-  plan it runs only `push-store` (if `storeCommit`) and `create-github-release` (if
-  `githubRelease`), and `push-tag` fails.
+  plan it runs only `push-store` (if `needsStoreCommit`) and `create-github-release` (if
+  `needsGithubRelease`), and `push-tag` fails.
   - `push-tag --source --remote --token`: pushes `tag` on the commit checked out in
     `--source`. It never moves a tag: pushing the same tag to the same commit again is a
     no-op, and to another commit it fails.

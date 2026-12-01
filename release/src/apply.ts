@@ -17,9 +17,6 @@ const BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com";
 const PLATFORMS: Record<string, Platform> = {
   amd64: "linux/amd64" as Platform,
   aarch64: "linux/arm64" as Platform,
-  armv7: "linux/arm/v7" as Platform,
-  armhf: "linux/arm/v6" as Platform,
-  i386: "linux/386" as Platform,
 };
 
 /**
