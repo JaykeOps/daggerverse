@@ -173,8 +173,12 @@ export class Tests {
         () => this.upToDateWithoutBumpingCommitsPlansNoRelease(),
       ],
       [
-        "bumpingCommitsWaitWhileStoreIsBehind",
-        () => this.bumpingCommitsWaitWhileStoreIsBehind(),
+        "bumpingCommitsReleaseWhileStoreIsBehind",
+        () => this.bumpingCommitsReleaseWhileStoreIsBehind(),
+      ],
+      [
+        "releaseUpToDateCreatesNoEarlierGithubRelease",
+        () => this.releaseUpToDateCreatesNoEarlierGithubRelease(),
       ],
       [
         "olderCheckoutNeverRollsStoreBack",
@@ -314,22 +318,61 @@ export class Tests {
   }
 
   /**
-   * Version-bumping commits wait while the Store is behind: the plan brings
-   * the Store up to date first, and the next run releases them.
+   * Version-bumping commits are not held back while the Store and GitHub
+   * Releases are behind the latest tag: the run releases the new version,
+   * whose Store commit supersedes the stale Store (the Store is cumulative),
+   * and also creates the latest tag's missing GitHub Release.
    */
   @func()
-  async bumpingCommitsWaitWhileStoreIsBehind(): Promise<string> {
+  async bumpingCommitsReleaseWhileStoreIsBehind(): Promise<string> {
     const p = plan([
       { commit: "feat: first feature", tag: "v0.1.0" },
       { commit: "feat: second feature" },
     ], { store: [], releases: [] });
-    assert.equal(await p.kind(), "catch-up");
-    assert.equal(await p.tag(), "v0.1.0");
+    assert.equal(await p.kind(), "release");
+    assert.equal(await p.version(), "0.2.0");
     assert.equal(await p.storeCommit(), true);
     assert.equal(await p.githubRelease(), true);
     const notes = await p.notes();
-    includes(notes, "- First feature");
-    assert.ok(!notes.includes("Second feature"), "notes stop at v0.1.0");
+    includes(notes, "- Second feature");
+    assert.ok(!notes.includes("First feature"), "notes cover only v0.2.0");
+
+    const store = await p.store();
+    includes(
+      await store.file("myaddon/config.yaml").contents(),
+      `version: "0.2.0"\n`,
+    );
+    const changelog = await store.file("myaddon/CHANGELOG.md").contents();
+    includes(changelog, "## [0.2.0]");
+    includes(changelog, "## [0.1.0]");
+
+    const earlier = await p.earlierGithubReleases();
+    assert.equal(earlier.length, 1);
+    assert.equal(await earlier[0].tag(), "v0.1.0");
+    const earlierNotes = await earlier[0].notes();
+    includes(earlierNotes, "- First feature");
+    assert.ok(!earlierNotes.includes("Second feature"), "notes stop at v0.1.0");
+
+    const json = JSON.parse(await p.json());
+    assert.deepEqual(
+      json.earlierGithubReleases.map((r: { tag: string }) => r.tag),
+      ["v0.1.0"],
+    );
+    return "ok";
+  }
+
+  /**
+   * A new Release with the Store and GitHub Releases up to date creates no
+   * earlier GitHub Release.
+   */
+  @func()
+  async releaseUpToDateCreatesNoEarlierGithubRelease(): Promise<string> {
+    const p = plan([
+      { commit: "feat: first feature", tag: "v0.1.0" },
+      { commit: "fix: a bug" },
+    ], { releases: ["v0.1.0"] });
+    assert.equal(await p.kind(), "release");
+    assert.deepEqual(await p.earlierGithubReleases(), []);
     return "ok";
   }
 

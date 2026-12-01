@@ -26,6 +26,8 @@ The plan's `kind` is one of:
   architecture in `config.yaml`, from its `image:` key, tagged `X.Y.Z`), `buildVersion`
   (the `BUILD_VERSION` build argument), `notes` (this Release's changelog section) and
   `store` (the Store's full file set). `storeCommit` and `githubRelease` are `true`.
+  `earlierGithubReleases` lists the latest tag's GitHub Release (`tag`, `notes`) when it is
+  missing, so this run creates it too; otherwise it is empty.
 - `catch-up` (bring the Store up to date): a run tagged the latest `vX.Y.Z` and failed
   before finishing. `tag` and `version` are that tag's. `storeCommit` says the Store shows
   an older version (then `store` is the file set as of the tag), `githubRelease` says the
@@ -43,14 +45,16 @@ Store is up to date when `version:` in the add-on's `config.yaml` at the tip of 
 branch is that version or newer, so rerunning an older run never rolls the Store back.
 A missing or unreadable Store `config.yaml` counts as behind.
 
-A `catch-up` plan wins over new version-bumping commits: the run only brings the Store up
-to date, and the next run (a rerun, or the next push) releases the new commits. Each run
-then does one thing, and no tag is ever left without its Store commit or GitHub Release.
+New version-bumping commits are never held back by a Store or GitHub Release that is
+behind. The plan is then a `release` of the new version: its Store commit supersedes the
+stale Store, because the Store is cumulative (the full file set and the whole changelog),
+and the latest tag's missing GitHub Release is in `earlierGithubReleases`. Only without
+new version-bumping commits is the plan a `catch-up`.
 
-Because `--releases` can only make a plan `catch-up` instead of `release` (never the
-reverse), a job that leaves it out never plans a Release that a job passing it would not:
-at worst it pushes the next version's images one run early, and they are rebuilt and
-pushed again when that version is released.
+`--releases` never changes whether a plan is a `release` or which images it has. It only
+adds missing GitHub Releases: to `earlierGithubReleases` of a `release`, or as a
+`catch-up` (or the `githubRelease` of one) when nothing is released. So a job that leaves
+it out, like an images-only job, builds exactly the images a job passing it publishes.
 
 ### Tagged versions are never released again
 
@@ -107,7 +111,8 @@ dagger -m github.com/JaykeOps/daggerverse/release@<version> call \
 - `publish-images` builds `--context` for each of `images` (platform from its `arch`) with
   `BUILD_VERSION=<buildVersion>` and pushes it to its `ref`. It returns the pushed refs with
   digests.
-- `publish` runs three steps in order, each also callable on its own. For a `catch-up`
+- `publish` runs three steps in order, each also callable on its own, and creates the
+  `earlierGithubReleases` just before the plan's own GitHub Release. For a `catch-up`
   plan it runs only `push-store` (if `storeCommit`) and `create-github-release` (if
   `githubRelease`), and `push-tag` fails.
   - `push-tag --source --remote --token`: pushes `tag` on the commit checked out in
