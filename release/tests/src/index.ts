@@ -252,8 +252,8 @@ export class Tests {
     assert.equal(await p.kind(), "catch-up");
     assert.equal(await p.version(), "0.2.0");
     assert.equal(await p.tag(), "v0.2.0");
-    assert.equal(await p.storeCommit(), true);
-    assert.equal(await p.githubRelease(), true);
+    assert.equal(await p.needsStoreCommit(), true);
+    assert.equal(await p.needsGithubRelease(), true);
     assert.deepEqual(await p.images(), []);
     assert.equal(await p.buildVersion(), "");
 
@@ -292,8 +292,8 @@ export class Tests {
     ], { releases: ["v0.1.0"] });
     assert.equal(await p.kind(), "catch-up");
     assert.equal(await p.tag(), "v0.1.1");
-    assert.equal(await p.storeCommit(), false);
-    assert.equal(await p.githubRelease(), true);
+    assert.equal(await p.needsStoreCommit(), false);
+    assert.equal(await p.needsGithubRelease(), true);
     includes(await p.notes(), "- A bug");
     assert.deepEqual(await storeFileList(p), []);
     assert.deepEqual(await p.images(), []);
@@ -312,8 +312,8 @@ export class Tests {
       { commit: "docs: explain the fix" },
     ], { store: ["v0.1.0", "v0.1.1"], releases: ["v0.1.0", "v0.1.1"] });
     assert.equal(await p.kind(), "none");
-    assert.equal(await p.storeCommit(), false);
-    assert.equal(await p.githubRelease(), false);
+    assert.equal(await p.needsStoreCommit(), false);
+    assert.equal(await p.needsGithubRelease(), false);
     return "ok";
   }
 
@@ -331,8 +331,8 @@ export class Tests {
     ], { store: [], releases: [] });
     assert.equal(await p.kind(), "release");
     assert.equal(await p.version(), "0.2.0");
-    assert.equal(await p.storeCommit(), true);
-    assert.equal(await p.githubRelease(), true);
+    assert.equal(await p.needsStoreCommit(), true);
+    assert.equal(await p.needsGithubRelease(), true);
     const notes = await p.notes();
     includes(notes, "- Second feature");
     assert.ok(!notes.includes("First feature"), "notes cover only v0.2.0");

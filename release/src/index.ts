@@ -19,14 +19,21 @@ import { parse } from "yaml";
 import { readConfig, withVersion } from "./addon.ts";
 import * as apply from "./apply.ts";
 import { releaseConfig, scanConfig } from "./cliff.ts";
-import { compare, isTag, tagOf, versionOf } from "./version.ts";
+import {
+  compare,
+  isTag,
+  isVersion,
+  normalize,
+  tagOf,
+  versionOf,
+} from "./version.ts";
 
-const GIT_CLIFF_IMAGE = "orhunp/git-cliff:2.14.2";
+const GIT_CLIFF_IMAGE =
+  "orhunp/git-cliff:2.14.2@sha256:1e696a381a1b0366bb6ccbb6bd4e50e73473fda88eab3a757b95e0d0d66c9531";
 const GIT_IMAGE =
   "alpine/git:v2.54.1@sha256:27279f417b0d0f6267fe22468fb12ecc2dd84783e6b44a6642d1c31f61e174b7";
 /** Where the Store is read from, first match wins: the fetched branch, then a local one. */
 const STORE_REFS = ["refs/remotes/origin/store", "refs/heads/store"];
-const SEMVER_TAG = /^v(\d+)\.(\d+)\.(\d+)$/;
 const RELEASE_CONFIG = "/release.toml";
 const SCAN_CONFIG = "/scan.toml";
 
@@ -61,6 +68,14 @@ export class GithubRelease {
   notes = "";
 }
 
+/** Which plan a `ReleasePlan` is; see `ReleasePlan`. */
+export type PlanKind = "none" | "release" | "catch-up";
+
+/** Whether `kind` is a `PlanKind` this module knows. */
+function isPlanKind(kind: string): kind is PlanKind {
+  return kind === "none" || kind === "release" || kind === "catch-up";
+}
+
 /**
  * A release plan: what a release run would do, without doing it.
  *
@@ -74,17 +89,20 @@ export class GithubRelease {
  *   too. A stale Store needs nothing extra: the new Store commit is
  *   cumulative and supersedes it.
  * - `catch-up`: bring the Store up to date with the latest tag `tag`, which
- *   a failed run left without a Store commit (`storeCommit`) and/or a GitHub
- *   Release (`githubRelease`). No new version, tag or images.
+ *   a failed run left without a Store commit (`needsStoreCommit`) and/or a
+ *   GitHub Release (`needsGithubRelease`). No new version, tag or images.
  *
  * Consumers must switch on `kind` and fail on kinds they don't know. Fields
  * that do not apply to a kind are empty.
  */
 @object()
 export class ReleasePlan {
-  /** `none`, `release` or `catch-up`. */
+  /**
+   * `none`, `release` or `catch-up`: always a `PlanKind`. It is typed
+   * `string` only because Dagger's TypeScript SDK can't expose a union type.
+   */
   @func()
-  kind = "none";
+  kind: string = "none" satisfies PlanKind;
   /** Version to release or catch up with, `X.Y.Z` (no `v`). */
   @func()
   version = "";
@@ -93,10 +111,10 @@ export class ReleasePlan {
   tag = "";
   /** Whether the plan appends a commit holding `store` to the `store` branch. */
   @func()
-  storeCommit = false;
+  needsStoreCommit = false;
   /** Whether the plan creates the GitHub Release `tag` with `notes`. */
   @func()
-  githubRelease = false;
+  needsGithubRelease = false;
   /** Images to build and push, one per architecture. */
   @func()
   images: Image[] = [];
@@ -116,7 +134,7 @@ export class ReleasePlan {
    * The full file set of the Store at this Release: repository metadata,
    * the add-on's `config.yaml` with the real version, its cumulative
    * `CHANGELOG.md`, and its docs and icons if present. Never source code or
-   * the Dockerfile. Empty unless `storeCommit`.
+   * the Dockerfile. Empty unless `needsStoreCommit`.
    */
   @func()
   store: Directory = dag.directory();
@@ -132,8 +150,8 @@ export class ReleasePlan {
         kind: this.kind,
         version: this.version,
         tag: this.tag,
-        storeCommit: this.storeCommit,
-        githubRelease: this.githubRelease,
+        needsStoreCommit: this.needsStoreCommit,
+        needsGithubRelease: this.needsGithubRelease,
         images: this.images.map(({ arch, ref }) => ({ arch, ref })),
         buildVersion: this.buildVersion,
         notes: this.notes,
@@ -165,12 +183,12 @@ export class ReleasePlan {
     registryUsername: string,
     registryPassword: Secret,
   ): Promise<string[]> {
-    switch (this.kind) {
-      case "none":
-      case "catch-up":
-        return [];
-      case "release":
-        return await Promise.all(
+    const nothing = () => Promise.resolve([]);
+    return await this.byKind("publishImages", {
+      none: nothing,
+      "catch-up": nothing,
+      release: () =>
+        Promise.all(
           this.images.map((image) =>
             apply.buildAndPush(
               context,
@@ -180,10 +198,8 @@ export class ReleasePlan {
               registryPassword,
             )
           ),
-        );
-      default:
-        throw new Error(`publishImages: unknown plan kind "${this.kind}"`);
-    }
+        ),
+    });
   }
 
   /**
@@ -191,10 +207,9 @@ export class ReleasePlan {
    * out in `source`, append one commit holding exactly `store` to the
    * `store` branch (creating it on the first Release), create the
    * `earlierGithubReleases`, and create the GitHub Release `tag` with
-   * `notes`. Publishes nothing when there is no
-   * Release. A `catch-up` plan pushes no tag and runs only the steps it
-   * lists (`storeCommit`, `githubRelease`). Run it only after
-   * `publishImages` succeeded.
+   * `notes`. Publishes nothing when there is no Release. A `catch-up` plan
+   * pushes no tag and runs only the steps it lists (`needsStoreCommit`,
+   * `needsGithubRelease`). Run it only after `publishImages` succeeded.
    *
    * @param source Repository at the commit to tag, with its `.git` directory.
    * @param repository GitHub repository, `owner/name`.
@@ -206,14 +221,16 @@ export class ReleasePlan {
     repository: string,
     token: Secret,
   ): Promise<string> {
-    switch (this.kind) {
-      case "none":
-        return "no Release: nothing published";
-      case "release": {
-        const remote = `https://github.com/${repository}.git`;
+    const remote = `https://github.com/${repository}.git`;
+    return await this.byKind("publish", {
+      none: () => Promise.resolve("no Release: nothing published"),
+      release: async () => {
         const commit = await this.pushTag(source, remote, token);
         const store = await this.pushStore(remote, token);
-        const done = [`tagged ${commit} as ${this.tag}`, `store branch at ${store}`];
+        const done = [
+          `tagged ${commit} as ${this.tag}`,
+          `store branch at ${store}`,
+        ];
         for (const earlier of this.earlierGithubReleases) {
           const url = await apply.createGithubRelease(
             repository,
@@ -226,22 +243,19 @@ export class ReleasePlan {
         const url = await this.createGithubRelease(repository, token);
         done.push(`GitHub Release ${url}`);
         return done.join("\n");
-      }
-      case "catch-up": {
-        const remote = `https://github.com/${repository}.git`;
+      },
+      "catch-up": async () => {
         const done = [`catching up with ${this.tag}`];
-        if (this.storeCommit) {
+        if (this.needsStoreCommit) {
           done.push(`store branch at ${await this.pushStore(remote, token)}`);
         }
-        if (this.githubRelease) {
+        if (this.needsGithubRelease) {
           const url = await this.createGithubRelease(repository, token);
           done.push(`GitHub Release ${url}`);
         }
         return done.join("\n");
-      }
-      default:
-        throw new Error(`publish: unknown plan kind "${this.kind}"`);
-    }
+      },
+    });
   }
 
   /**
@@ -259,10 +273,14 @@ export class ReleasePlan {
     remote: string,
     token: Secret,
   ): Promise<string> {
-    if (this.kind !== "release") {
+    const noTag = () => {
       throw new Error(`pushTag: a "${this.kind}" plan creates no tag`);
-    }
-    return await apply.pushTag(source, this.tag, remote, token);
+    };
+    return await this.byKind("pushTag", {
+      none: noTag,
+      "catch-up": noTag,
+      release: () => apply.pushTag(source, this.tag, remote, token),
+    });
   }
 
   /**
@@ -275,7 +293,7 @@ export class ReleasePlan {
    */
   @func({ cache: "never" })
   async pushStore(remote: string, token: Secret): Promise<string> {
-    if (!this.storeCommit) {
+    if (!this.needsStoreCommit) {
       throw new Error("pushStore: the plan has no Store commit");
     }
     return await apply.pushStore(
@@ -299,7 +317,7 @@ export class ReleasePlan {
     repository: string,
     token: Secret,
   ): Promise<string> {
-    if (!this.githubRelease) {
+    if (!this.needsGithubRelease) {
       throw new Error("createGithubRelease: the plan has no GitHub Release");
     }
     return await apply.createGithubRelease(
@@ -309,17 +327,32 @@ export class ReleasePlan {
       token,
     );
   }
+
+  /**
+   * Run the handler for this plan's `kind`. Every kind needs a handler, so
+   * adding a kind fails type-checking until each caller handles it; a kind
+   * this module doesn't know (e.g. from a newer module version) fails.
+   */
+  private byKind<T>(caller: string, handlers: Record<PlanKind, () => T>): T {
+    if (!isPlanKind(this.kind)) {
+      throw new Error(`${caller}: unknown plan kind "${this.kind}"`);
+    }
+    return handlers[this.kind]();
+  }
 }
 
-function releasePlan(f: Partial<ReleasePlan>): ReleasePlan {
-  const p = Object.assign(new ReleasePlan(), f);
-  if (p.version) p.tag = `v${p.version}`;
-  if (p.kind === "release") {
-    p.buildVersion = p.version;
-    p.storeCommit = true;
-    p.githubRelease = true;
+/** A plan with `fields` set, and the fields its `kind` and `version` imply. */
+function releasePlan(
+  fields: Partial<Omit<ReleasePlan, "kind">> & { kind: PlanKind },
+): ReleasePlan {
+  const plan = Object.assign(new ReleasePlan(), fields);
+  if (plan.version) plan.tag = tagOf(plan.version);
+  if (plan.kind === "release") {
+    plan.buildVersion = plan.version;
+    plan.needsStoreCommit = true;
+    plan.needsGithubRelease = true;
   }
-  return p;
+  return plan;
 }
 
 @object()
@@ -374,7 +407,13 @@ export class Release {
       return await release(source, cliff, addon, tag, earlier);
     }
     if (storeBehind || githubReleaseMissing) {
-      return await catchUp(git, addon, latest, storeBehind, githubReleaseMissing);
+      return await catchUp(
+        git,
+        addon,
+        latest,
+        storeBehind,
+        githubReleaseMissing,
+      );
     }
     return releasePlan({ kind: "none" });
   }
@@ -386,10 +425,12 @@ export class Release {
  * bumped version. `undefined` when nothing bumps the version.
  */
 async function nextTag(cliff: Container): Promise<string | undefined> {
-  const unreleased = await context(cliff, RELEASE_CONFIG);
-  const releaseAs = releaseAsFooter(await context(cliff, SCAN_CONFIG));
+  const releaseAs = releaseAsFooter(
+    await unreleasedCommits(cliff, SCAN_CONFIG),
+  );
   if (releaseAs) return tagOf(releaseAs);
-  if (!unreleased.commits.some(bumpsVersion)) return undefined;
+  const unreleased = await unreleasedCommits(cliff, RELEASE_CONFIG);
+  if (!unreleased.some(bumpsVersion)) return undefined;
   return (await run(cliff, RELEASE_CONFIG, ["--bumped-version"])).trim();
 }
 
@@ -409,8 +450,9 @@ async function release(
     "--strip",
     "all",
   ]);
-  const configText = await source.file(`${addon}/config.yaml`).contents();
-  const config = readConfig(configText);
+  const config = readConfig(
+    await source.file(`${addon}/config.yaml`).contents(),
+  );
   const changelog = await run(cliff, RELEASE_CONFIG, ["--tag", tag]);
   return releasePlan({
     kind: "release",
@@ -423,10 +465,7 @@ async function release(
     ),
     notes: withoutHeading(notes),
     earlierGithubReleases,
-    store: await storeFiles(source, addon, {
-      config: withVersion(configText, version),
-      changelog: changelog.trim() + "\n",
-    }),
+    store: await storeFiles(source, addon, version, changelog),
   });
 }
 
@@ -446,7 +485,10 @@ git clean -q -f -d -x`,
 }
 
 /** The GitHub Release of `tag`, from the repository checked out at it. */
-async function tagRelease(atTag: Directory, tag: string): Promise<GithubRelease> {
+async function tagRelease(
+  atTag: Directory,
+  tag: string,
+): Promise<GithubRelease> {
   const notes = await run(gitCliff(atTag), RELEASE_CONFIG, [
     "--latest",
     "--strip",
@@ -467,27 +509,22 @@ async function catchUp(
   git: Container,
   addon: string,
   tag: string,
-  storeCommit: boolean,
-  githubRelease: boolean,
+  needsStoreCommit: boolean,
+  needsGithubRelease: boolean,
 ): Promise<ReleasePlan> {
   const version = versionOf(tag);
   const atTag = checkoutTag(git, tag);
   let store = dag.directory();
-  if (storeCommit) {
-    const configText = await atTag.file(`${addon}/config.yaml`).contents();
-    readConfig(configText); // fail on a config without `image:`, as a release does
+  if (needsStoreCommit) {
     const changelog = await run(gitCliff(atTag), RELEASE_CONFIG, []);
-    store = await storeFiles(atTag, addon, {
-      config: withVersion(configText, version),
-      changelog: changelog.trim() + "\n",
-    });
+    store = await storeFiles(atTag, addon, version, changelog);
   }
   return releasePlan({
     kind: "catch-up",
     version,
-    storeCommit,
-    githubRelease,
-    notes: githubRelease ? (await tagRelease(atTag, tag)).notes : "",
+    needsStoreCommit,
+    needsGithubRelease,
+    notes: needsGithubRelease ? (await tagRelease(atTag, tag)).notes : "",
     store,
   });
 }
@@ -542,21 +579,22 @@ done`,
  * ahead (a rerun of an older run) is never rolled back.
  */
 function storeIsBehind(store: string, version: string): boolean {
-  const s = SEMVER_TAG.exec(`v${store}`);
-  if (!s) return true;
-  const v = SEMVER_TAG.exec(`v${version}`)!;
-  for (let i = 1; i <= 3; i++) {
-    if (Number(s[i]) !== Number(v[i])) return Number(s[i]) < Number(v[i]);
-  }
-  return false;
+  return !isVersion(store) || compare(store, version) < 0;
 }
 
-/** Build the Store file set from the source and the generated files. */
+/**
+ * The Store file set of Release `version`, from `source` checked out at the
+ * Release commit and its cumulative `changelog`. Fails on a `config.yaml`
+ * without `image:` or `arch:`.
+ */
 async function storeFiles(
   source: Directory,
   addon: string,
-  generated: { config: string; changelog: string },
+  version: string,
+  changelog: string,
 ): Promise<Directory> {
+  const configText = await source.file(`${addon}/config.yaml`).contents();
+  readConfig(configText);
   const rootEntries = await source.entries();
   const metadata = REPOSITORY_FILES.find((f) => rootEntries.includes(f));
   if (!metadata) {
@@ -567,8 +605,8 @@ async function storeFiles(
   let store = dag
     .directory()
     .withFile(metadata, source.file(metadata))
-    .withNewFile(`${addon}/config.yaml`, generated.config)
-    .withNewFile(`${addon}/CHANGELOG.md`, generated.changelog);
+    .withNewFile(`${addon}/config.yaml`, withVersion(configText, version))
+    .withNewFile(`${addon}/CHANGELOG.md`, changelog.trim() + "\n");
 
   const addonEntries = await source.directory(addon).entries();
   for (const f of ADDON_FILES.filter((f) => addonEntries.includes(f))) {
@@ -609,27 +647,27 @@ async function run(cliff: Container, config: string, args: string[]) {
     .stdout();
 }
 
-/** git-cliff's view of the commits since the last tag. */
-async function context(
+/** git-cliff's view of the commits since the last tag, with `config`. */
+async function unreleasedCommits(
   cliff: Container,
   config: string,
-): Promise<CliffRelease> {
+): Promise<CliffCommit[]> {
   const json = await run(cliff, config, ["--unreleased", "--context"]);
-  return (JSON.parse(json) as CliffRelease[])[0];
+  return (JSON.parse(json) as CliffRelease[])[0].commits;
 }
 
 /**
  * The version set by the newest `Release-As: x.y.z` footer since the last
  * tag, if any.
  */
-function releaseAsFooter(unreleased: CliffRelease): string | undefined {
-  for (const commit of unreleased.commits) {
+function releaseAsFooter(unreleased: CliffCommit[]): string | undefined {
+  for (const commit of unreleased) {
     const footer = commit.footers.find((f) =>
       f.token.toLowerCase() === "release-as"
     );
     if (!footer) continue;
-    const version = footer.value.trim().replace(/^v/, "");
-    if (!/^\d+\.\d+\.\d+$/.test(version)) {
+    const version = normalize(footer.value);
+    if (!isVersion(version)) {
       throw new Error(
         `Release-As footer must be a version x.y.z, got "${footer.value}"`,
       );
