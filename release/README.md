@@ -37,7 +37,8 @@ Consumers must switch on `kind` and fail on kinds they don't know. Read single f
 
 ### Bringing the Store up to date
 
-The "latest tag" is the newest `vX.Y.Z` tag reachable from the checked-out commit. The
+The "latest tag" is the highest `vX.Y.Z` tag in the repository, reachable from the
+checked-out commit or not, so a rerun of an older run sees what later runs released. The
 Store is up to date when `version:` in the add-on's `config.yaml` at the tip of the `store`
 branch is that version or newer, so rerunning an older run never rolls the Store back.
 A missing or unreadable Store `config.yaml` counts as behind.
@@ -50,6 +51,18 @@ Because `--releases` can only make a plan `catch-up` instead of `release` (never
 reverse), a job that leaves it out never plans a Release that a job passing it would not:
 at worst it pushes the next version's images one run early, and they are rebuilt and
 pushed again when that version is released.
+
+### Tagged versions are never released again
+
+Once tagged, images are never overwritten. A plan is a `release` only when its version is
+higher than the latest tag. Otherwise it is a `catch-up` for the latest tag if that is
+behind, and `none` if not. This covers:
+
+- a rerun of an older run after a later run released: its commits are already in that
+  Release;
+- a `Release-As:` footer at or below the latest tag. It never releases, and neither do
+  later commits while it is the newest `Release-As:` footer since the last reachable tag.
+  Merge a commit with a higher `Release-As:` to release.
 
 ### Version rules
 
