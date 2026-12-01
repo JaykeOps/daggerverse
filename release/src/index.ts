@@ -19,6 +19,7 @@ import { parse } from "yaml";
 import { readConfig, withVersion } from "./addon.ts";
 import * as apply from "./apply.ts";
 import { releaseConfig, scanConfig } from "./cliff.ts";
+import { compare, isTag, versionOf } from "./version.ts";
 
 const GIT_CLIFF_IMAGE = "orhunp/git-cliff:2.14.2";
 const GIT_IMAGE =
@@ -295,7 +296,11 @@ export class Release {
   /**
    * Plan the next Release of an add-on.
    *
-   * When the latest `vX.Y.Z` tag (reachable from the checked-out commit) has
+   * The latest tag is the highest `vX.Y.Z` tag in the repository, reachable
+   * from the checked-out commit or not. A version at or below it is never
+   * released again (once tagged, images are never overwritten).
+   *
+   * When the latest tag has
    * no Store commit, or no GitHub Release, the plan brings the Store up to
    * date with it (`catch-up`) and releases nothing new, even if there are
    * version-bumping commits: those are released by the next run.
@@ -315,7 +320,7 @@ export class Release {
     releases?: string[],
   ): Promise<ReleasePlan> {
     const git = gitContainer(source);
-    const latest = await latestTag(git);
+    const latest = await highestTag(git);
     if (latest) {
       const version = latest.replace(/^v/, "");
       const storeCommit = storeIsBehind(
@@ -347,6 +352,11 @@ export class Release {
       "all",
     ]);
     const version = tag.replace(/^v/, "");
+    // Once tagged, images are never overwritten: never release a version at
+    // or below one that is already tagged.
+    if (latest && compare(version, versionOf(latest)) <= 0) {
+      return releasePlan({ kind: "none" });
+    }
     const configText = await source.file(`${addon}/config.yaml`).contents();
     const config = readConfig(configText);
     const changelog = await run(cliff, RELEASE_CONFIG, ["--tag", tag]);
@@ -428,14 +438,16 @@ function gitContainer(source: Directory): Container {
     .withExec(["git", "config", "--global", "safe.directory", "*"]);
 }
 
-/** The newest `vX.Y.Z` tag reachable from the checked-out commit, or "". */
-async function latestTag(git: Container): Promise<string> {
+/**
+ * The highest `vX.Y.Z` tag in the repository, or "". Every tag counts, not
+ * only those reachable from the checked-out commit: a rerun of an older run
+ * must see the versions later runs already released.
+ */
+async function highestTag(git: Container): Promise<string> {
   const tags = await git
-    .withExec(["git", "tag", "--merged", "HEAD", "--sort=-v:refname"])
+    .withExec(["git", "tag", "--list", "--sort=-v:refname"])
     .stdout();
-  return tags.split("\n").map((t) => t.trim()).find((t) =>
-    SEMVER_TAG.test(t)
-  ) ?? "";
+  return tags.split("\n").map((t) => t.trim()).find(isTag) ?? "";
 }
 
 /**

@@ -26,7 +26,8 @@ type Step = { commit: string; tag?: string };
  *   `fetch-depth: 0` leaves them.
  * - `releases`: tags that have a GitHub Release, passed to `plan`. Left out
  *   by default, which means "not known".
- * - `checkout`: a tag to check out instead of the last commit.
+ * - `checkout`: a revision (tag or e.g. `HEAD~1`) to check out instead of
+ *   the last commit.
  */
 type Published = { store?: string[]; releases?: string[]; checkout?: string };
 
@@ -178,6 +179,14 @@ export class Tests {
       [
         "olderCheckoutNeverRollsStoreBack",
         () => this.olderCheckoutNeverRollsStoreBack(),
+      ],
+      [
+        "releaseAsAtOrBelowExistingTagDoesNotRelease",
+        () => this.releaseAsAtOrBelowExistingTagDoesNotRelease(),
+      ],
+      [
+        "rerunAfterNewerTagNeverReleasesItsVersionAgain",
+        () => this.rerunAfterNewerTagNeverReleasesItsVersionAgain(),
       ],
     ];
     const results = await Promise.allSettled(tests.map(([, t]) => t()));
@@ -338,6 +347,39 @@ export class Tests {
     return "ok";
   }
 
+  /**
+   * A run for a `feat` failed before tagging, a later run released v0.2.0,
+   * then the first run is rerun. Its commit reaches only v0.1.0, so its own
+   * history says "release 0.2.0", but v0.2.0 is tagged and its images must
+   * never be overwritten: the plan looks at every tag and releases nothing.
+   * If v0.2.0 is behind in the Store, it brings the Store up to date instead.
+   */
+  @func()
+  async rerunAfterNewerTagNeverReleasesItsVersionAgain(): Promise<string> {
+    const steps = [
+      { commit: "feat: first feature", tag: "v0.1.0" },
+      { commit: "feat: second feature" },
+      { commit: "fix: a bug", tag: "v0.2.0" },
+    ];
+    const upToDate = plan(steps, {
+      checkout: "HEAD~1",
+      releases: ["v0.1.0", "v0.2.0"],
+    });
+    assert.equal(await upToDate.kind(), "none");
+    assert.deepEqual(await upToDate.images(), []);
+
+    const behind = plan(steps, {
+      checkout: "HEAD~1",
+      store: ["v0.1.0"],
+      releases: ["v0.1.0"],
+    });
+    assert.equal(await behind.kind(), "catch-up");
+    assert.equal(await behind.tag(), "v0.2.0");
+    assert.deepEqual(await behind.images(), []);
+    includes(await behind.notes(), "- A bug");
+    return "ok";
+  }
+
   /** A `fix` since the last tag bumps the patch version. */
   @func()
   async fixBumpsPatch(): Promise<string> {
@@ -404,6 +446,25 @@ export class Tests {
     assert.equal(await p.version(), "1.0.0");
     assert.equal(await p.tag(), "v1.0.0");
     includes(await p.notes(), "- A feature");
+    return "ok";
+  }
+
+  /**
+   * A `Release-As:` footer naming a version that is already tagged, or a
+   * lower one, never releases: that would overwrite or go back from tagged
+   * images. A newer `Release-As:` footer (or no footer) releases again.
+   */
+  @func()
+  async releaseAsAtOrBelowExistingTagDoesNotRelease(): Promise<string> {
+    for (const releaseAs of ["0.3.1", "0.2.0"]) {
+      const p = plan([
+        { commit: "feat: first feature", tag: "v0.3.1" },
+        { commit: "feat: a feature" },
+        { commit: `chore: release ${releaseAs}\n\nRelease-As: ${releaseAs}` },
+      ]);
+      assert.equal(await p.kind(), "none", `Release-As: ${releaseAs}`);
+      assert.deepEqual(await p.images(), [], `Release-As: ${releaseAs}`);
+    }
     return "ok";
   }
 
