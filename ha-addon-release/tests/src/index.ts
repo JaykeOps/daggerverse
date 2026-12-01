@@ -114,6 +114,13 @@ function includes(text: string, expected: string) {
   );
 }
 
+function excludes(text: string, unexpected: string) {
+  assert.ok(
+    !text.includes(unexpected),
+    `expected ${JSON.stringify(text)} not to include ${JSON.stringify(unexpected)}`,
+  );
+}
+
 function plan(steps: Step[], published: Published = {}): Plan {
   const { releases } = published;
   return dag.haAddonRelease().plan(
@@ -141,6 +148,10 @@ export class Tests {
         () => this.nonReleasingCommitsPlanNoRelease(),
       ],
       ["otherTypesAloneDoNotRelease", () => this.otherTypesAloneDoNotRelease()],
+      [
+        "changelogListsOnlyUserFacingChanges",
+        () => this.changelogListsOnlyUserFacingChanges(),
+      ],
       [
         "breakingChangeOfAnyTypeBumpsMinor",
         () => this.breakingChangeOfAnyTypeBumpsMinor(),
@@ -600,4 +611,37 @@ export class Tests {
     includes(await p.notes(), "**BREAKING:** Require a newer Home Assistant");
     return "ok";
   }
+
+  /**
+   * The changelog lists only what users notice: breaking changes, features,
+   * bug fixes and performance. Other types (e.g. `build`, `style`) are left
+   * out, unless they are breaking.
+   */
+  @func()
+  async changelogListsOnlyUserFacingChanges(): Promise<string> {
+    const p = plan([
+      { commit: "feat: first feature", tag: "v0.1.0" },
+      { commit: "feat: a feature" },
+      { commit: "fix: a bug" },
+      { commit: "perf: faster startup" },
+      { commit: "build(addon): pin a package" },
+      { commit: "style: reformat" },
+      { commit: "revert: undo an experiment" },
+    ]);
+    assert.equal(await p.kind(), "release");
+    const notes = await p.notes();
+    const changelog = await (await p.store()).file("myaddon/CHANGELOG.md")
+      .contents();
+    for (const text of [notes, changelog]) {
+      includes(text, "- A feature");
+      includes(text, "- A bug");
+      includes(text, "- Faster startup");
+      excludes(text, "Pin a package");
+      excludes(text, "Reformat");
+      excludes(text, "Undo an experiment");
+      excludes(text, "Other changes");
+    }
+    return "ok";
+  }
+
 }

@@ -1,11 +1,12 @@
 /**
- * git-cliff configuration for TypeHass-style Releases.
+ * git-cliff configuration for Home Assistant add-on Releases.
  *
  * - Only `vX.Y.Z` tags count as Releases.
  * - `feat` bumps the minor version, `fix` the patch version, and a breaking
  *   change bumps the minor version while on 0.x (major from 1.0 on).
- * - `docs`, `ci`, `chore`, `test` and `refactor` commits are left out of the
- *   changelog (and so never cause a Release), unless they are breaking.
+ * - The changelog lists only what users notice: breaking changes, `feat`,
+ *   `fix` and `perf`. Every other type (`docs`, `ci`, `chore`, `test`,
+ *   `refactor`, `build`, `style`, `revert`, …) is left out, unless breaking.
  * - Breaking changes get their own section at the top of each Release and
  *   are marked **BREAKING** on their line.
  */
@@ -51,9 +52,8 @@ commit_parsers = [
   { field = "breaking", pattern = "true", group = "<!-- 0 -->Breaking changes" },
   { message = "^feat", group = "<!-- 1 -->Features" },
   { message = "^fix", group = "<!-- 2 -->Bug fixes" },
-  { message = "^(docs|ci|chore|test|refactor)", skip = true },
   { message = "^perf", group = "<!-- 3 -->Performance" },
-  { message = ".*", group = "<!-- 4 -->Other changes" },
+  { message = ".*", skip = true },
 ]
 ${bump}`;
 
