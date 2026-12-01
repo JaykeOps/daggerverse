@@ -11,20 +11,45 @@ dagger -m github.com/JaykeOps/daggerverse/release@<version> call \
   plan --source=. --addon=typehass json
 ```
 
-`--source` must include `.git` with full history and tags (in GitHub Actions, use
-`fetch-depth: 0`). `--addon` is the directory that holds the add-on's `config.yaml`.
+`--source` must include `.git` with full history, tags and the `store` branch, as
+`origin/store` or `store` (in GitHub Actions, `fetch-depth: 0` fetches all of them).
+`--addon` is the directory that holds the add-on's `config.yaml`. `--releases` lists the
+tags that have a GitHub Release, e.g. `--releases="$(gh release list --json tagName
+--jq '.[].tagName' --limit 1000 | paste -sd, -)"`; an empty value means none. Left out,
+every tag is assumed to have one, which is what the images job wants (see below).
 
 The plan's `kind` is one of:
 
-- `none`: nothing since the last `vX.Y.Z` tag bumps the version.
+- `none`: nothing since the last `vX.Y.Z` tag bumps the version, and the Store and
+  GitHub Releases are up to date with it.
 - `release`: the `version` (`X.Y.Z`), `tag` (`vX.Y.Z`), `images` (one `arch`/`ref` per
   architecture in `config.yaml`, from its `image:` key, tagged `X.Y.Z`), `buildVersion`
   (the `BUILD_VERSION` build argument), `notes` (this Release's changelog section) and
-  `store` (the Store's full file set).
+  `store` (the Store's full file set). `storeCommit` and `githubRelease` are `true`.
+- `catch-up` (bring the Store up to date): a run tagged the latest `vX.Y.Z` and failed
+  before finishing. `tag` and `version` are that tag's. `storeCommit` says the Store shows
+  an older version (then `store` is the file set as of the tag), `githubRelease` says the
+  tag has no GitHub Release (then `notes` is the tag's changelog section). No new tag, no
+  `images`, empty `buildVersion`.
 
-More kinds will be added, so consumers must switch on `kind` and fail on kinds they don't
-know. Read single fields with e.g. `plan ... version`, or export the Store with
+Consumers must switch on `kind` and fail on kinds they don't know. Read single fields with e.g. `plan ... version`, or export the Store with
 `plan ... store export --path=./store`.
+
+### Bringing the Store up to date
+
+The "latest tag" is the newest `vX.Y.Z` tag reachable from the checked-out commit. The
+Store is up to date when `version:` in the add-on's `config.yaml` at the tip of the `store`
+branch is that version or newer, so rerunning an older run never rolls the Store back.
+A missing or unreadable Store `config.yaml` counts as behind.
+
+A `catch-up` plan wins over new version-bumping commits: the run only brings the Store up
+to date, and the next run (a rerun, or the next push) releases the new commits. Each run
+then does one thing, and no tag is ever left without its Store commit or GitHub Release.
+
+Because `--releases` can only make a plan `catch-up` instead of `release` (never the
+reverse), a job that leaves it out never plans a Release that a job passing it would not:
+at worst it pushes the next version's images one run early, and they are rebuilt and
+pushed again when that version is released.
 
 ### Version rules
 
@@ -50,7 +75,8 @@ source code and no Dockerfile.
 ## Apply
 
 The plan's apply functions carry it out. They decide nothing: every value comes from the
-plan. A `none` plan publishes nothing, and an unknown `kind` fails.
+plan. A `none` plan publishes nothing, a `catch-up` plan pushes no tag and no images, and
+an unknown `kind` fails.
 
 ```bash
 # 1. Build and push one image per architecture (needs registry write access).
@@ -68,7 +94,9 @@ dagger -m github.com/JaykeOps/daggerverse/release@<version> call \
 - `publish-images` builds `--context` for each of `images` (platform from its `arch`) with
   `BUILD_VERSION=<buildVersion>` and pushes it to its `ref`. It returns the pushed refs with
   digests.
-- `publish` runs three steps in order, each also callable on its own:
+- `publish` runs three steps in order, each also callable on its own. For a `catch-up`
+  plan it runs only `push-store` (if `storeCommit`) and `create-github-release` (if
+  `githubRelease`), and `push-tag` fails.
   - `push-tag --source --remote --token`: pushes `tag` on the commit checked out in
     `--source`. It never moves a tag: pushing the same tag to the same commit again is a
     no-op, and to another commit it fails.
@@ -85,7 +113,8 @@ cached, so each call really publishes.
 ## Tests
 
 Tests live in the `tests` Dagger module next to this one. Each test builds a throwaway
-git repository inside a container, calls `plan` and checks only the returned plan.
+git repository (and optionally its `origin/store` branch) inside a container, calls `plan`
+and checks only the returned plan.
 
 ```bash
 dagger -m release/tests call all                          # every test

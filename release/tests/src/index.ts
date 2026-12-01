@@ -1,8 +1,9 @@
 /**
  * Tests for the release module's plan function.
  *
- * Each test builds a throwaway git repository inside a container, calls
- * `plan` on it and checks only the returned plan.
+ * Each test builds a throwaway git repository (and optionally its Store
+ * branch) inside a container, calls `plan` on it and checks only the
+ * returned plan.
  *
  * Run every test with `dagger -m release/tests call all`, or a single one
  * with e.g. `dagger -m release/tests call no-tags-plans-first-release`.
@@ -18,12 +19,26 @@ const ADDON = "myaddon";
 type Step = { commit: string; tag?: string };
 
 /**
+ * What has been published from a throwaway repository.
+ *
+ * - `store`: tags that have a Store commit, oldest first. Defaults to every
+ *   tag. They are written to `origin/store`, as `actions/checkout` with
+ *   `fetch-depth: 0` leaves them.
+ * - `releases`: tags that have a GitHub Release, passed to `plan`. Left out
+ *   by default, which means "not known".
+ * - `checkout`: a tag to check out instead of the last commit.
+ */
+type Published = { store?: string[]; releases?: string[]; checkout?: string };
+
+/**
  * Build a git repository shaped like a Home Assistant add-on repository:
  * repository metadata at the root and the add-on (config, Dockerfile,
  * source, docs and icon) in its own directory. Each step makes one commit.
  */
-function repo(steps: Step[]): Directory {
-  const script = steps
+function repo(steps: Step[], published: Published = {}): Directory {
+  const storeTags = published.store ??
+    steps.flatMap((s) => (s.tag ? [s.tag] : []));
+  const history = steps
     .map((s, i) => {
       const lines = [
         `echo ${i} > ${ADDON}/src/step.txt`,
@@ -34,6 +49,24 @@ function repo(steps: Step[]): Directory {
       return lines.join("\n");
     })
     .join("\n");
+  // One Store commit per tag, each holding repository.yaml and a config.yaml
+  // with that version, chained like the release module's own Store commits.
+  const store = storeTags
+    .map((tag) =>
+      `t=$(mktemp -d); mkdir -p "$t/${ADDON}"; cp repository.yaml "$t/"
+printf 'name: "My Add-on"\\nversion: "%s"\\n' "${
+        tag.replace(/^v/, "")
+      }" > "$t/${ADDON}/config.yaml"
+tree=$(cd "$t" && GIT_INDEX_FILE="$t.idx" git --git-dir=/repo/.git --work-tree="$t" add -A . && GIT_INDEX_FILE="$t.idx" git --git-dir=/repo/.git write-tree)
+parent=$(git rev-parse -q --verify refs/remotes/origin/store || true)
+commit=$(git commit-tree "$tree" \${parent:+-p "$parent"} -m "release: ${tag}")
+git update-ref refs/remotes/origin/store "$commit"`
+    )
+    .join("\n");
+  const checkout = published.checkout
+    ? `git checkout -q --detach ${published.checkout}`
+    : "";
+  const script = [history, store, checkout].join("\n");
 
   return dag
     .container()
@@ -80,8 +113,19 @@ function includes(text: string, expected: string) {
   );
 }
 
-function plan(steps: Step[]): ReleasePlan {
-  return dag.release().plan(repo(steps), ADDON);
+function plan(steps: Step[], published: Published = {}): ReleasePlan {
+  const { releases } = published;
+  return dag.release().plan(
+    repo(steps, published),
+    ADDON,
+    releases ? { releases } : {},
+  );
+}
+
+async function storeFileList(p: ReleasePlan): Promise<string[]> {
+  return (await (await p.store()).glob("**/*"))
+    .filter((f) => !f.endsWith("/"))
+    .sort();
 }
 
 @object()
@@ -114,6 +158,26 @@ export class Tests {
       [
         "storeHoldsOnlyWhatHomeAssistantReads",
         () => this.storeHoldsOnlyWhatHomeAssistantReads(),
+      ],
+      [
+        "latestTagWithoutStoreCommitBringsStoreUpToDate",
+        () => this.latestTagWithoutStoreCommitBringsStoreUpToDate(),
+      ],
+      [
+        "latestTagWithoutGithubReleaseCreatesOnlyTheRelease",
+        () => this.latestTagWithoutGithubReleaseCreatesOnlyTheRelease(),
+      ],
+      [
+        "upToDateWithoutBumpingCommitsPlansNoRelease",
+        () => this.upToDateWithoutBumpingCommitsPlansNoRelease(),
+      ],
+      [
+        "bumpingCommitsWaitWhileStoreIsBehind",
+        () => this.bumpingCommitsWaitWhileStoreIsBehind(),
+      ],
+      [
+        "olderCheckoutNeverRollsStoreBack",
+        () => this.olderCheckoutNeverRollsStoreBack(),
       ],
     ];
     const results = await Promise.allSettled(tests.map(([, t]) => t()));
@@ -157,6 +221,120 @@ export class Tests {
     ]);
     assert.equal(await p.kind(), "none");
     assert.equal(await p.version(), "");
+    return "ok";
+  }
+
+  /**
+   * A run that tagged v0.2.0 and then failed left no Store commit and no
+   * GitHub Release for it: bring the Store up to date with v0.2.0, the file
+   * set as of that tag, without a new version, tag or images.
+   */
+  @func()
+  async latestTagWithoutStoreCommitBringsStoreUpToDate(): Promise<string> {
+    const p = plan([
+      { commit: "feat: first feature", tag: "v0.1.0" },
+      { commit: "feat: second feature", tag: "v0.2.0" },
+      { commit: "docs: explain the second feature" },
+    ], { store: ["v0.1.0"], releases: ["v0.1.0"] });
+    assert.equal(await p.kind(), "catch-up");
+    assert.equal(await p.version(), "0.2.0");
+    assert.equal(await p.tag(), "v0.2.0");
+    assert.equal(await p.storeCommit(), true);
+    assert.equal(await p.githubRelease(), true);
+    assert.deepEqual(await p.images(), []);
+    assert.equal(await p.buildVersion(), "");
+
+    const notes = await p.notes();
+    includes(notes, "- Second feature");
+    assert.ok(!notes.includes("First feature"), "notes cover only v0.2.0");
+
+    assert.deepEqual(await storeFileList(p), [
+      "myaddon/CHANGELOG.md",
+      "myaddon/DOCS.md",
+      "myaddon/config.yaml",
+      "myaddon/icon.png",
+      "repository.yaml",
+    ]);
+    const store = await p.store();
+    includes(
+      await store.file("myaddon/config.yaml").contents(),
+      `version: "0.2.0"\n`,
+    );
+    const changelog = await store.file("myaddon/CHANGELOG.md").contents();
+    includes(changelog, "## [0.2.0]");
+    includes(changelog, "## [0.1.0]");
+    assert.ok(!changelog.includes("Unreleased"), "changelog stops at v0.2.0");
+    return "ok";
+  }
+
+  /**
+   * A run that tagged v0.2.0 and appended its Store commit, then failed:
+   * bring the Store up to date by creating only the GitHub Release.
+   */
+  @func()
+  async latestTagWithoutGithubReleaseCreatesOnlyTheRelease(): Promise<string> {
+    const p = plan([
+      { commit: "feat: first feature", tag: "v0.1.0" },
+      { commit: "fix: a bug", tag: "v0.1.1" },
+    ], { releases: ["v0.1.0"] });
+    assert.equal(await p.kind(), "catch-up");
+    assert.equal(await p.tag(), "v0.1.1");
+    assert.equal(await p.storeCommit(), false);
+    assert.equal(await p.githubRelease(), true);
+    includes(await p.notes(), "- A bug");
+    assert.deepEqual(await storeFileList(p), []);
+    assert.deepEqual(await p.images(), []);
+    return "ok";
+  }
+
+  /**
+   * The latest tag has its Store commit and GitHub Release, and nothing
+   * since bumps the version: no Release.
+   */
+  @func()
+  async upToDateWithoutBumpingCommitsPlansNoRelease(): Promise<string> {
+    const p = plan([
+      { commit: "feat: first feature", tag: "v0.1.0" },
+      { commit: "fix: a bug", tag: "v0.1.1" },
+      { commit: "docs: explain the fix" },
+    ], { store: ["v0.1.0", "v0.1.1"], releases: ["v0.1.0", "v0.1.1"] });
+    assert.equal(await p.kind(), "none");
+    assert.equal(await p.storeCommit(), false);
+    assert.equal(await p.githubRelease(), false);
+    return "ok";
+  }
+
+  /**
+   * Version-bumping commits wait while the Store is behind: the plan brings
+   * the Store up to date first, and the next run releases them.
+   */
+  @func()
+  async bumpingCommitsWaitWhileStoreIsBehind(): Promise<string> {
+    const p = plan([
+      { commit: "feat: first feature", tag: "v0.1.0" },
+      { commit: "feat: second feature" },
+    ], { store: [], releases: [] });
+    assert.equal(await p.kind(), "catch-up");
+    assert.equal(await p.tag(), "v0.1.0");
+    assert.equal(await p.storeCommit(), true);
+    assert.equal(await p.githubRelease(), true);
+    const notes = await p.notes();
+    includes(notes, "- First feature");
+    assert.ok(!notes.includes("Second feature"), "notes stop at v0.1.0");
+    return "ok";
+  }
+
+  /**
+   * Rerunning an older run after a newer Release never rolls the Store
+   * back: a Store ahead of the checked-out commit's latest tag is up to date.
+   */
+  @func()
+  async olderCheckoutNeverRollsStoreBack(): Promise<string> {
+    const p = plan([
+      { commit: "feat: first feature", tag: "v0.1.0" },
+      { commit: "feat: second feature", tag: "v0.2.0" },
+    ], { checkout: "v0.1.0", releases: ["v0.1.0", "v0.2.0"] });
+    assert.equal(await p.kind(), "none");
     return "ok";
   }
 
