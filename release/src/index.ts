@@ -38,7 +38,8 @@ export class Image {
  *
  * `kind` says which plan it is:
  *
- * - `none`: nothing since the last `vX.Y.Z` tag bumps the version.
+ * - `none`: nothing since the last `vX.Y.Z` tag bumps the version (only
+ *   `feat`, `fix`, breaking changes and `Release-As:` footers do).
  * - `release`: Release `version`: build and push `images`, tag `tag`,
  *   publish `store` and a GitHub Release with `notes`.
  *
@@ -121,7 +122,7 @@ export class Release {
     const cliff = gitCliff(source);
     const unreleased = await context(cliff, RELEASE_CONFIG);
     const releaseAs = releaseAsFooter(await context(cliff, SCAN_CONFIG));
-    if (unreleased.commits.length === 0 && !releaseAs) {
+    if (!unreleased.commits.some(bumpsVersion) && !releaseAs) {
       return releasePlan({ kind: "none" });
     }
 
@@ -184,9 +185,20 @@ async function storeFiles(
 }
 
 /** The parts of git-cliff's `--context` output the plan reads. */
-type CliffRelease = {
-  commits: { footers: { token: string; value: string }[] }[];
+type CliffCommit = {
+  raw_message: string;
+  breaking: boolean;
+  footers: { token: string; value: string }[];
 };
+type CliffRelease = { commits: CliffCommit[] };
+
+/**
+ * Only a feature, a fix or a breaking change (of any type) causes a Release.
+ * Other types (`perf`, `build`, ...) wait for the next one.
+ */
+function bumpsVersion(commit: CliffCommit): boolean {
+  return commit.breaking || /^(feat|fix)(\(.*?\))?!?:/.test(commit.raw_message);
+}
 
 function gitCliff(source: Directory): Container {
   return dag

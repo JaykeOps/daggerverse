@@ -95,6 +95,11 @@ export class Tests {
         "nonReleasingCommitsPlanNoRelease",
         () => this.nonReleasingCommitsPlanNoRelease(),
       ],
+      ["otherTypesAloneDoNotRelease", () => this.otherTypesAloneDoNotRelease()],
+      [
+        "breakingChangeOfAnyTypeBumpsMinor",
+        () => this.breakingChangeOfAnyTypeBumpsMinor(),
+      ],
       ["fixBumpsPatch", () => this.fixBumpsPatch()],
       ["featBumpsMinor", () => this.featBumpsMinor()],
       [
@@ -278,6 +283,39 @@ export class Tests {
     includes(changelog, "- A bug");
     includes(changelog, "## [0.1.0]");
     includes(changelog, "- First feature");
+    return "ok";
+  }
+
+  /**
+   * Only feat, fix, breaking changes and Release-As bump the version:
+   * `build` or `perf` commits alone wait for the next Release.
+   */
+  @func()
+  async otherTypesAloneDoNotRelease(): Promise<string> {
+    const build = plan([
+      { commit: "feat: first feature", tag: "v0.1.0" },
+      { commit: "build: bump the base image" },
+    ]);
+    assert.equal(await build.kind(), "none");
+
+    const perf = plan([
+      { commit: "feat: first feature", tag: "v0.1.0" },
+      { commit: "perf: faster startup" },
+    ]);
+    assert.equal(await perf.kind(), "none");
+    return "ok";
+  }
+
+  /** A breaking change of any type, e.g. `build!:`, bumps the minor version on 0.x. */
+  @func()
+  async breakingChangeOfAnyTypeBumpsMinor(): Promise<string> {
+    const p = plan([
+      { commit: "feat: first feature", tag: "v0.1.0" },
+      { commit: "build!: require a newer Home Assistant" },
+    ]);
+    assert.equal(await p.kind(), "release");
+    assert.equal(await p.version(), "0.2.0");
+    includes(await p.notes(), "**BREAKING:** Require a newer Home Assistant");
     return "ok";
   }
 }
