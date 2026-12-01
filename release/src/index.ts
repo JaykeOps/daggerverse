@@ -1,0 +1,240 @@
+/**
+ * Plan Releases of a Home Assistant add-on from Conventional Commits.
+ *
+ * The plan function reads the git history of a source directory with
+ * git-cliff and returns what the next Release would be, without publishing
+ * anything.
+ */
+import { Container, dag, Directory, func, object } from "@dagger.io/dagger";
+import { readConfig, withVersion } from "./addon.ts";
+import { releaseConfig, scanConfig } from "./cliff.ts";
+
+const GIT_CLIFF_IMAGE = "orhunp/git-cliff:2.14.2";
+const RELEASE_CONFIG = "/release.toml";
+const SCAN_CONFIG = "/scan.toml";
+
+/** Repository metadata files Home Assistant reads at the repository root. */
+const REPOSITORY_FILES = [
+  "repository.yaml",
+  "repository.yml",
+  "repository.json",
+];
+/** Add-on files copied to the Store as-is when present. */
+const ADDON_FILES = ["README.md", "DOCS.md", "icon.png", "logo.png"];
+
+/** An image to build and push for one architecture. */
+@object()
+export class Image {
+  /** Home Assistant architecture name, e.g. `amd64` or `aarch64`. */
+  @func()
+  arch = "";
+  /** Full image reference, e.g. `ghcr.io/me/addon-amd64:1.2.3`. */
+  @func()
+  ref = "";
+}
+
+/**
+ * A release plan: what a release run would do, without doing it.
+ *
+ * `kind` says which plan it is:
+ *
+ * - `none`: nothing since the last `vX.Y.Z` tag bumps the version.
+ * - `release`: Release `version`: build and push `images`, tag `tag`,
+ *   publish `store` and a GitHub Release with `notes`.
+ *
+ * More kinds will be added (bringing the Store up to date with the latest
+ * tag), so consumers must switch on `kind` and fail on kinds they don't
+ * know. Fields that do not apply to a kind are empty.
+ */
+@object()
+export class ReleasePlan {
+  /** `none` or `release`. */
+  @func()
+  kind = "none";
+  /** Version to release, `X.Y.Z` (no `v`). */
+  @func()
+  version = "";
+  /** Git tag to create, `vX.Y.Z`. */
+  @func()
+  tag = "";
+  /** Images to build and push, one per architecture. */
+  @func()
+  images: Image[] = [];
+  /** Value of the `BUILD_VERSION` build argument: the version, `X.Y.Z`. */
+  @func()
+  buildVersion = "";
+  /** Changelog section of this Release, for the GitHub Release body. */
+  @func()
+  notes = "";
+  /**
+   * The full file set of the Store at this Release: repository metadata,
+   * the add-on's `config.yaml` with the real version, its cumulative
+   * `CHANGELOG.md`, and its docs and icons if present. Never source code or
+   * the Dockerfile. Empty when there is no Release.
+   */
+  @func()
+  store: Directory = dag.directory();
+
+  /** The whole plan as JSON, for reading or scripting. */
+  @func()
+  async json(): Promise<string> {
+    const files = (await this.store.glob("**/*"))
+      .filter((f) => !f.endsWith("/"))
+      .sort();
+    return JSON.stringify(
+      {
+        kind: this.kind,
+        version: this.version,
+        tag: this.tag,
+        images: this.images.map(({ arch, ref }) => ({ arch, ref })),
+        buildVersion: this.buildVersion,
+        notes: this.notes,
+        store: files,
+      },
+      null,
+      2,
+    );
+  }
+}
+
+function releasePlan(f: Partial<ReleasePlan>): ReleasePlan {
+  const p = Object.assign(new ReleasePlan(), f);
+  if (p.version) {
+    p.tag = `v${p.version}`;
+    p.buildVersion = p.version;
+  }
+  return p;
+}
+
+@object()
+export class Release {
+  /**
+   * Plan the next Release of an add-on.
+   *
+   * @param source Repository at the commit to release. It must include the
+   * `.git` directory with full history and tags.
+   * @param addon Path of the add-on directory (the one holding `config.yaml`)
+   * inside the repository.
+   */
+  @func()
+  async plan(source: Directory, addon: string): Promise<ReleasePlan> {
+    const cliff = gitCliff(source);
+    const unreleased = await context(cliff, RELEASE_CONFIG);
+    const releaseAs = releaseAsFooter(await context(cliff, SCAN_CONFIG));
+    if (unreleased.commits.length === 0 && !releaseAs) {
+      return releasePlan({ kind: "none" });
+    }
+
+    const tag = releaseAs
+      ? `v${releaseAs}`
+      : (await run(cliff, RELEASE_CONFIG, ["--bumped-version"])).trim();
+    const notes = await run(cliff, RELEASE_CONFIG, [
+      "--unreleased",
+      "--tag",
+      tag,
+      "--strip",
+      "all",
+    ]);
+    const version = tag.replace(/^v/, "");
+    const configText = await source.file(`${addon}/config.yaml`).contents();
+    const config = readConfig(configText);
+    const changelog = await run(cliff, RELEASE_CONFIG, ["--tag", tag]);
+    return releasePlan({
+      kind: "release",
+      version,
+      images: config.arch.map((arch) =>
+        Object.assign(new Image(), {
+          arch,
+          ref: `${config.image.replaceAll("{arch}", arch)}:${version}`,
+        })
+      ),
+      notes: withoutHeading(notes),
+      store: await storeFiles(source, addon, {
+        config: withVersion(configText, version),
+        changelog: changelog.trim() + "\n",
+      }),
+    });
+  }
+}
+
+/** Build the Store file set from the source and the generated files. */
+async function storeFiles(
+  source: Directory,
+  addon: string,
+  generated: { config: string; changelog: string },
+): Promise<Directory> {
+  const rootEntries = await source.entries();
+  const metadata = REPOSITORY_FILES.find((f) => rootEntries.includes(f));
+  if (!metadata) {
+    throw new Error(
+      `repository metadata (${REPOSITORY_FILES.join(", ")}) not found`,
+    );
+  }
+  let store = dag
+    .directory()
+    .withFile(metadata, source.file(metadata))
+    .withNewFile(`${addon}/config.yaml`, generated.config)
+    .withNewFile(`${addon}/CHANGELOG.md`, generated.changelog);
+
+  const addonEntries = await source.directory(addon).entries();
+  for (const f of ADDON_FILES.filter((f) => addonEntries.includes(f))) {
+    store = store.withFile(`${addon}/${f}`, source.file(`${addon}/${f}`));
+  }
+  return store;
+}
+
+/** The parts of git-cliff's `--context` output the plan reads. */
+type CliffRelease = {
+  commits: { footers: { token: string; value: string }[] }[];
+};
+
+function gitCliff(source: Directory): Container {
+  return dag
+    .container()
+    .from(GIT_CLIFF_IMAGE)
+    .withDirectory("/repo", source)
+    .withWorkdir("/repo")
+    .withNewFile(RELEASE_CONFIG, releaseConfig)
+    .withNewFile(SCAN_CONFIG, scanConfig);
+}
+
+async function run(cliff: Container, config: string, args: string[]) {
+  return await cliff
+    .withExec(["git-cliff", "--config", config, ...args])
+    .stdout();
+}
+
+/** git-cliff's view of the commits since the last tag. */
+async function context(
+  cliff: Container,
+  config: string,
+): Promise<CliffRelease> {
+  const json = await run(cliff, config, ["--unreleased", "--context"]);
+  return (JSON.parse(json) as CliffRelease[])[0];
+}
+
+/**
+ * The version set by the newest `Release-As: x.y.z` footer since the last
+ * tag, if any.
+ */
+function releaseAsFooter(unreleased: CliffRelease): string | undefined {
+  for (const commit of unreleased.commits) {
+    const footer = commit.footers.find((f) =>
+      f.token.toLowerCase() === "release-as"
+    );
+    if (!footer) continue;
+    const version = footer.value.trim().replace(/^v/, "");
+    if (!/^\d+\.\d+\.\d+$/.test(version)) {
+      throw new Error(
+        `Release-As footer must be a version x.y.z, got "${footer.value}"`,
+      );
+    }
+    return version;
+  }
+  return undefined;
+}
+
+/** Drop the `## [X.Y.Z] - date` line: the GitHub Release has its own title. */
+function withoutHeading(section: string): string {
+  return section.replace(/^\s*## .*\n/, "").trim() + "\n";
+}
