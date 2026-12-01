@@ -2,8 +2,16 @@
  * Carrying out the steps of a release plan. Nothing here decides anything:
  * every value (refs, build argument, tag, Store files, notes) comes from the
  * plan, and every step fails loudly instead of working around a problem.
+ * The one documented exception is in `createGithubRelease`.
  */
-import { Container, dag, Directory, Platform, Secret } from "@dagger.io/dagger";
+import {
+  Container,
+  dag,
+  Directory,
+  Platform,
+  ReturnType,
+  Secret,
+} from "@dagger.io/dagger";
 
 /** Alpine with git and gh, pinned by digest. */
 const TOOLS_IMAGE =
@@ -142,8 +150,13 @@ echo "$commit"
 `;
 
 /**
- * Create the GitHub Release for an existing tag, with `notes` as its body.
- * Returns the Release's URL.
+ * Create the GitHub Release `tag` in `repository` with `notes` as its body.
+ * Returns the Release URL.
+ *
+ * The one failure this tolerates: when the repository has immutable releases
+ * and `tag` was used by a release that has since been deleted, GitHub refuses
+ * any new release for `tag`, forever. Nothing can bring that Release back, so
+ * this logs a warning and returns instead of failing every later run.
  */
 export async function createGithubRelease(
   repository: string,
@@ -151,7 +164,7 @@ export async function createGithubRelease(
   notes: string,
   token: Secret,
 ): Promise<string> {
-  return (await tools(token)
+  const run = tools(token)
     .withNewFile("/notes.md", notes)
     .withExec([
       "gh",
@@ -165,6 +178,15 @@ export async function createGithubRelease(
       "--notes-file",
       "/notes.md",
       "--verify-tag",
-    ])
-    .stdout()).trim();
+    ], { expect: ReturnType.Any });
+  if ((await run.exitCode()) === 0) return (await run.stdout()).trim();
+  const stderr = await run.stderr();
+  if (stderr.includes("used by an immutable release")) {
+    const skipped =
+      `skipped: ${tag} was used by a deleted immutable release, so GitHub ` +
+      `allows no new release for it`;
+    console.error(`warning: ${skipped}`);
+    return skipped;
+  }
+  throw new Error(`gh release create ${tag} failed:\n${stderr}`);
 }
