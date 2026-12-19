@@ -1,29 +1,17 @@
-import {
-  Container,
-  dag,
-  Directory,
-  Platform,
-  ReturnType,
-} from "@dagger.io/dagger";
-import { PLATFORMS } from "./apply.ts";
+import { Container, dag, Directory, ReturnType } from "@dagger.io/dagger";
+import { Architecture, ARCHITECTURES } from "./architecture.ts";
 
 const NIX_IMAGE =
   "nixos/nix:2.36.0@sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470";
 
-const NIX_SYSTEMS: Record<string, string> = {
-  amd64: "x86_64-linux",
-  aarch64: "aarch64-linux",
-};
-
-type Target = { arch: string; system: string; platform: Platform };
+type Target = Architecture & { arch: string };
 
 function targetOf(arch: string): Target {
-  const system = NIX_SYSTEMS[arch];
-  const platform = PLATFORMS[arch];
-  if (!system || !platform) {
+  const architecture = ARCHITECTURES[arch];
+  if (!architecture) {
     throw new Error(`no Nix system for architecture "${arch}"`);
   }
-  return { arch, system, platform };
+  return { arch, ...architecture };
 }
 
 export async function buildNixImages(

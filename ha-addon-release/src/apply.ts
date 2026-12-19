@@ -8,10 +8,10 @@ import {
   Container,
   dag,
   Directory,
-  Platform,
   ReturnType,
   Secret,
 } from "@dagger.io/dagger";
+import { ARCHITECTURES } from "./architecture.ts";
 
 /** Alpine with git and gh, pinned by digest. */
 const TOOLS_IMAGE =
@@ -20,12 +20,6 @@ const TOOLS_IMAGE =
 /** The commit author of Store commits: the identity of `GITHUB_TOKEN`. */
 const BOT_NAME = "github-actions[bot]";
 const BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com";
-
-/** Home Assistant architecture names and the platforms their images are built for. */
-export const PLATFORMS: Record<string, Platform> = {
-  amd64: "linux/amd64" as Platform,
-  aarch64: "linux/arm64" as Platform,
-};
 
 /**
  * Build the add-on image for one architecture and push it to `ref`. Returns
@@ -38,11 +32,11 @@ export async function buildAndPush(
   registryUsername: string,
   registryPassword: Secret,
 ): Promise<string> {
-  const platform = PLATFORMS[image.arch];
-  if (!platform) throw new Error(`unknown architecture "${image.arch}"`);
+  const architecture = ARCHITECTURES[image.arch];
+  if (!architecture) throw new Error(`unknown architecture "${image.arch}"`);
   return await push(
     context.dockerBuild({
-      platform,
+      platform: architecture.platform,
       buildArgs: [{ name: "BUILD_VERSION", value: buildVersion }],
     }),
     image.ref,
