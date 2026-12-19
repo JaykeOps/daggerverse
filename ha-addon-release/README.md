@@ -157,8 +157,9 @@ dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
   `aarch64-linux`; other architectures fail, naming the architecture), runs
   `nix build path:<source>#packages.<system>.addon-image` in a digest-pinned
   `nixos/nix:2.36.0` container on that architecture's platform, imports the image and
-  adds the `io.hass.version` label set to `buildVersion`. A flake without the output fails,
-  naming it.
+  adds the `io.hass.version` label set to `buildVersion`. A `none` or `catch-up` plan has
+  no `buildVersion`, so its images get no `io.hass.version` label. A flake without the
+  output fails, naming it.
 - `publish-nix-images --source --registry-username --registry-password` is to
   `build-nix-images` what `publish-images` is to a Dockerfile build: on a `release` plan it
   pushes each image to its `ref` from `images` and returns the pushed refs with digests. A

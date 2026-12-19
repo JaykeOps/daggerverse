@@ -23,10 +23,18 @@ export async function buildImages<T extends { arch: string }>(
   return await Promise.all(
     images.map(async (image, i) => ({
       ...image,
-      container: (await buildImage(source, targets[i]))
-        .withLabel("io.hass.version", buildVersion),
+      container: withBuildVersion(
+        await buildImage(source, targets[i]),
+        buildVersion,
+      ),
     })),
   );
+}
+
+function withBuildVersion(image: Container, buildVersion: string): Container {
+  return buildVersion
+    ? image.withLabel("io.hass.version", buildVersion)
+    : image;
 }
 
 async function buildImage(

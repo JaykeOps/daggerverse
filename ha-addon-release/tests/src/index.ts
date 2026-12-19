@@ -296,6 +296,10 @@ export class Tests {
         () => this.nixImageCarriesTheBuildVersion(),
       ],
       [
+        "nixImageOfPlanWithoutReleaseHasNoVersionLabel",
+        () => this.nixImageOfPlanWithoutReleaseHasNoVersionLabel(),
+      ],
+      [
         "nixImagesBuildEveryArchitecture",
         () => this.nixImagesBuildEveryArchitecture(),
       ],
@@ -759,6 +763,30 @@ export class Tests {
     assert.equal(await image.platform(), "linux/amd64");
     assert.equal(await image.label("io.hass.version"), "0.1.1");
     assert.equal(await image.label("io.hass.type"), "addon");
+    return "ok";
+  }
+
+  /**
+   * A plan with no Release has no build version, so `buildNixImages` adds
+   * no `io.hass.version` label, as a pull request check builds such plans.
+   */
+  @func()
+  async nixImageOfPlanWithoutReleaseHasNoVersionLabel(): Promise<string> {
+    const contents = {
+      arch: ["amd64"],
+      flake: flake({ "addon-image": ADDON_IMAGE }),
+    };
+    const p = plan(DOCS_SINCE_TAG, {}, contents);
+    assert.equal(await p.kind(), "none");
+    const [image] = await p.buildNixImages(
+      repo(DOCS_SINCE_TAG, {}, contents),
+      ADDON,
+    );
+    const labels = await Promise.all(
+      (await image.labels()).map((label) => label.name()),
+    );
+    assert.ok(labels.includes("io.hass.type"), "keeps the image's labels");
+    excludes(labels.join("\n"), "io.hass.version");
     return "ok";
   }
 

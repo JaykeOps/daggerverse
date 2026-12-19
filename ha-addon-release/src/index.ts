@@ -208,7 +208,8 @@ export class Plan {
    * `config.yaml`, without pushing anything. Each is the flake's
    * `packages.<system>.addon-image` (`amd64` is `x86_64-linux`, `aarch64` is
    * `aarch64-linux`), built on that architecture's platform, with the
-   * `io.hass.version` label set to `buildVersion`.
+   * `io.hass.version` label set to `buildVersion`. A `none` or `catch-up`
+   * plan has no `buildVersion`, so its images get no `io.hass.version`.
    *
    * @param source Repository whose root `flake.nix` exposes the add-on image
    * as `packages.<system>.addon-image`, built with
