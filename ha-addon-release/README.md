@@ -159,7 +159,9 @@ dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
   `nixos/nix:2.36.0` container on that architecture's platform, imports the image and
   adds the `io.hass.version` label set to `buildVersion`. A `none` or `catch-up` plan has
   no `buildVersion`, so its images get no `io.hass.version` label. A flake without the
-  output fails, naming it.
+  output fails, naming it. With `--rebuild`, each image is built again even if the engine's
+  Nix store already has it, and the build fails if the result differs: a reproducibility
+  check. Only the image itself is rebuilt, not the packages it is built from.
 - `publish-nix-images --source --registry-username --registry-password` is to
   `build-nix-images` what `publish-images` is to a Dockerfile build: on a `release` plan it
   pushes each image to its `ref` from `images` and returns the pushed refs with digests. A
@@ -167,7 +169,8 @@ dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
 
 `/nix` is kept in a cache volume per Nix system, so later builds on the same engine reuse
 the store. The volume is locked while a build uses it, so builds for the same system on one
-engine run one at a time and never write one Nix database at once. Building the same commit twice on the same engine gives the same image digests.
+engine run one at a time and never write one Nix database at once. Building the same commit
+twice on the same engine gives the same image digests.
 
 `aarch64` images are built on `linux/arm64` under emulation on an `amd64` engine. The
 emulator bundled with the Dagger engine (QEMU 7.1) can't run a Nix built against glibc

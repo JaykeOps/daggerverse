@@ -216,9 +216,17 @@ export class Plan {
    * `dockerTools.buildLayeredImage`.
    * @param addon Path of the add-on directory (the one holding `config.yaml`)
    * inside the repository.
+   * @param rebuild Build each image again even if the engine's Nix store
+   * already has it, and fail if the result differs from the stored one: a
+   * reproducibility check. Only the image itself is rebuilt, not the
+   * packages it is built from.
    */
   @func()
-  async buildNixImages(source: Directory, addon: string): Promise<Container[]> {
+  async buildNixImages(
+    source: Directory,
+    addon: string,
+    rebuild = false,
+  ): Promise<Container[]> {
     const { arch } = readConfig(
       await source.file(`${addon}/config.yaml`).contents(),
     );
@@ -226,6 +234,7 @@ export class Plan {
       source,
       arch.map((arch) => ({ arch })),
       this.buildVersion,
+      rebuild,
     );
     return built.map(({ container }) => container);
   }

@@ -313,6 +313,10 @@ export class Tests {
       ],
       ["nixImagesAreReproducible", () => this.nixImagesAreReproducible()],
       [
+        "nixImageRebuildFailsWhenTheOutputDiffers",
+        () => this.nixImageRebuildFailsWhenTheOutputDiffers(),
+      ],
+      [
         "nixImagesArePublishedOnlyOnRelease",
         () => this.nixImagesArePublishedOnlyOnRelease(),
       ],
@@ -870,6 +874,30 @@ export class Tests {
     }));
     assert.match(digests[0], /^sha256:[0-9a-f]{64}$/);
     assert.equal(digests[1], digests[0]);
+    return "ok";
+  }
+
+  /**
+   * A rebuild really builds the image again: an output that differs on
+   * every build fails it, naming the output.
+   */
+  @func()
+  async nixImageRebuildFailsWhenTheOutputDiffers(): Promise<string> {
+    const { plan, source } = nixRelease({
+      arch: ["amd64"],
+      flake: flake({
+        "addon-image": `pkgs.runCommand "image.tar.gz" { } "date +%s%N > $out"`,
+      }),
+    });
+    await plan.buildNixImages(source, ADDON);
+    await assert.rejects(
+      plan.buildNixImages(source, ADDON, { rebuild: true }),
+      (e: Error) => {
+        includes(e.message, "packages.x86_64-linux.addon-image");
+        includes(e.message, "may not be deterministic");
+        return true;
+      },
+    );
     return "ok";
   }
 
