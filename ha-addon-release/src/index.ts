@@ -222,6 +222,52 @@ export class Plan {
   }
 
   /**
+   * Build this plan's images with Nix, as `buildNixImages` does, and push
+   * each to its `ref`. Returns the pushed references with their digests;
+   * pushes nothing unless the plan is a `release` (a `catch-up` reuses the
+   * images pushed for its tag).
+   *
+   * @param source Repository whose root `flake.nix` exposes the add-on image
+   * as `packages.<system>.addon-image`, built with
+   * `dockerTools.buildLayeredImage`.
+   * @param addon Path of the add-on directory (the one holding `config.yaml`)
+   * inside the repository.
+   * @param registryUsername User to log in to the images' registry as.
+   * @param registryPassword Password or token for the registry, e.g. a
+   * `GITHUB_TOKEN` with `packages: write` for GHCR.
+   */
+  @func({ cache: "never" })
+  async publishNixImages(
+    source: Directory,
+    addon: string,
+    registryUsername: string,
+    registryPassword: Secret,
+  ): Promise<string[]> {
+    const nothing = () => Promise.resolve([]);
+    return await this.byKind("publishNixImages", {
+      none: nothing,
+      "catch-up": nothing,
+      release: async () => {
+        const built = new Map(await this.nixImages(source, addon));
+        return await Promise.all(this.images.map((image) => {
+          const container = built.get(image.arch);
+          if (!container) {
+            throw new Error(
+              `publishNixImages: no image built for "${image.arch}"`,
+            );
+          }
+          return apply.push(
+            container,
+            image.ref,
+            registryUsername,
+            registryPassword,
+          );
+        }));
+      },
+    });
+  }
+
+  /**
    * Publish this plan on GitHub, in order: push `tag` on the commit checked
    * out in `source`, append one commit holding exactly `store` to the
    * `store` branch (creating it on the first Release), create the

@@ -40,17 +40,26 @@ export async function buildAndPush(
 ): Promise<string> {
   const platform = PLATFORMS[image.arch];
   if (!platform) throw new Error(`unknown architecture "${image.arch}"`);
-  return await context
-    .dockerBuild({
+  return await push(
+    context.dockerBuild({
       platform,
       buildArgs: [{ name: "BUILD_VERSION", value: buildVersion }],
-    })
-    .withRegistryAuth(
-      registryHost(image.ref),
-      registryUsername,
-      registryPassword,
-    )
-    .publish(image.ref);
+    }),
+    image.ref,
+    registryUsername,
+    registryPassword,
+  );
+}
+
+export async function push(
+  container: Container,
+  ref: string,
+  registryUsername: string,
+  registryPassword: Secret,
+): Promise<string> {
+  return await container
+    .withRegistryAuth(registryHost(ref), registryUsername, registryPassword)
+    .publish(ref);
 }
 
 /** `ghcr.io/me/addon-amd64:1.2.3` → `ghcr.io`. */

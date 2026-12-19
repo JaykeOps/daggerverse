@@ -297,6 +297,10 @@ export class Tests {
         () => this.nixImagesFailWithoutAddonImageOutput(),
       ],
       ["nixImagesAreReproducible", () => this.nixImagesAreReproducible()],
+      [
+        "nixImagesArePublishedOnlyOnRelease",
+        () => this.nixImagesArePublishedOnlyOnRelease(),
+      ],
     ];
     const results = await Promise.allSettled(tests.map(([, t]) => t()));
     const lines = results.map((r, i) =>
@@ -836,6 +840,35 @@ export class Tests {
     }));
     assert.match(digests[0], /^sha256:[0-9a-f]{64}$/);
     assert.equal(digests[1], digests[0]);
+    return "ok";
+  }
+
+  /**
+   * `publishNixImages` pushes nothing, and builds nothing, unless the plan
+   * is a `release`: a `catch-up` reuses the images pushed for its tag.
+   */
+  @func()
+  async nixImagesArePublishedOnlyOnRelease(): Promise<string> {
+    const build = { flake: flake({ "addon-image": ADDON_IMAGE }) };
+    const password = dag.setSecret("registry-password", "not-a-token");
+    for (
+      const [kind, published] of [
+        ["none", {}],
+        ["catch-up", { store: [] }],
+      ] as const
+    ) {
+      const source = repo([
+        { commit: "feat: first feature", tag: "v0.1.0" },
+        { commit: "docs: explain things" },
+      ], published, build);
+      const p = dag.haAddonRelease().plan(source, ADDON);
+      assert.equal(await p.kind(), kind);
+      assert.deepEqual(
+        await p.publishNixImages(source, ADDON, "someone", password),
+        [],
+        kind,
+      );
+    }
     return "ok";
   }
 }

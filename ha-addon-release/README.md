@@ -143,6 +143,12 @@ exposes the image as `packages.<system>.addon-image`, built with
 dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
   plan --source=. --addon=typehass \
   build-nix-images --source=. --addon=typehass
+
+# Build and push them in a Release, in place of publish-images.
+dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
+  plan --source=. --addon=typehass \
+  publish-nix-images --source=. --addon=typehass \
+    --registry-username="$GITHUB_ACTOR" --registry-password=env:GITHUB_TOKEN
 ```
 
 - `build-nix-images --source --addon` returns one Container per architecture in the
@@ -153,6 +159,10 @@ dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
   `nixos/nix:2.36.0` container on that architecture's platform, imports the image and
   adds the `io.hass.version` label set to `buildVersion`. A flake without the output fails,
   naming it.
+- `publish-nix-images --source --addon --registry-username --registry-password` is to
+  `build-nix-images` what `publish-images` is to a Dockerfile build: on a `release` plan it
+  pushes each image to its `ref` from `images` and returns the pushed refs with digests. A
+  `catch-up` or `none` plan builds and pushes nothing.
 
 `/nix` is kept in a cache volume per Nix system, so later builds on the same engine reuse
 the store. Building the same commit twice on the same engine gives the same image digests.
@@ -169,9 +179,10 @@ Tests live in the `tests` Dagger module next to this one. Each test builds a thr
 git repository (and optionally its `origin/store` branch) inside a container, calls `plan`
 and checks only the returned plan.
 
-The Nix image tests add a tiny flake to the repository and call `build-nix-images` on
-the plan. They fetch nixpkgs and its build tools, so they need network access, and the
-`aarch64` one needs the emulation described under Nix images.
+The Nix image tests add a tiny flake to the repository and call `build-nix-images` or
+`publish-nix-images` on the plan. They fetch nixpkgs and its build tools, so they need
+network access, and the `aarch64` one needs the emulation described under Nix images. No
+test pushes an image: the engine can't reach a registry run as a Dagger service.
 
 ```bash
 dagger -m ha-addon-release/tests call all                          # every test
