@@ -147,7 +147,7 @@ dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
 # Build and push them in a Release, in place of publish-images.
 dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
   plan --source=. --addon=typehass \
-  publish-nix-images --source=. --addon=typehass \
+  publish-nix-images --source=. \
     --registry-username="$GITHUB_ACTOR" --registry-password=env:GITHUB_TOKEN
 ```
 
@@ -159,7 +159,7 @@ dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
   `nixos/nix:2.36.0` container on that architecture's platform, imports the image and
   adds the `io.hass.version` label set to `buildVersion`. A flake without the output fails,
   naming it.
-- `publish-nix-images --source --addon --registry-username --registry-password` is to
+- `publish-nix-images --source --registry-username --registry-password` is to
   `build-nix-images` what `publish-images` is to a Dockerfile build: on a `release` plan it
   pushes each image to its `ref` from `images` and returns the pushed refs with digests. A
   `catch-up` or `none` plan builds and pushes nothing.

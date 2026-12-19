@@ -218,7 +218,15 @@ export class Plan {
    */
   @func()
   async buildNixImages(source: Directory, addon: string): Promise<Container[]> {
-    return (await this.nixImages(source, addon)).map(([, image]) => image);
+    const { arch } = readConfig(
+      await source.file(`${addon}/config.yaml`).contents(),
+    );
+    const built = await nix.buildImages(
+      source,
+      arch.map((arch) => ({ arch })),
+      this.buildVersion,
+    );
+    return built.map(({ container }) => container);
   }
 
   /**
@@ -230,8 +238,6 @@ export class Plan {
    * @param source Repository whose root `flake.nix` exposes the add-on image
    * as `packages.<system>.addon-image`, built with
    * `dockerTools.buildLayeredImage`.
-   * @param addon Path of the add-on directory (the one holding `config.yaml`)
-   * inside the repository.
    * @param registryUsername User to log in to the images' registry as.
    * @param registryPassword Password or token for the registry, e.g. a
    * `GITHUB_TOKEN` with `packages: write` for GHCR.
@@ -239,7 +245,6 @@ export class Plan {
   @func({ cache: "never" })
   async publishNixImages(
     source: Directory,
-    addon: string,
     registryUsername: string,
     registryPassword: Secret,
   ): Promise<string[]> {
@@ -248,21 +253,16 @@ export class Plan {
       none: nothing,
       "catch-up": nothing,
       release: async () => {
-        const built = new Map(await this.nixImages(source, addon));
-        return await Promise.all(this.images.map((image) => {
-          const container = built.get(image.arch);
-          if (!container) {
-            throw new Error(
-              `publishNixImages: no image built for "${image.arch}"`,
-            );
-          }
-          return apply.push(
-            container,
-            image.ref,
-            registryUsername,
-            registryPassword,
-          );
-        }));
+        const built = await nix.buildImages(
+          source,
+          this.images,
+          this.buildVersion,
+        );
+        return await Promise.all(
+          built.map(({ container, ref }) =>
+            apply.push(container, ref, registryUsername, registryPassword)
+          ),
+        );
       },
     });
   }
@@ -391,16 +391,6 @@ export class Plan {
       this.notes,
       token,
     );
-  }
-
-  private async nixImages(
-    source: Directory,
-    addon: string,
-  ): Promise<[string, Container][]> {
-    const { arch } = readConfig(
-      await source.file(`${addon}/config.yaml`).contents(),
-    );
-    return await nix.buildNixImages(source, arch, this.buildVersion);
   }
 
   /**

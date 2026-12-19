@@ -863,7 +863,7 @@ export class Tests {
       const p = plan(DOCS_SINCE_TAG, published, contents);
       assert.equal(await p.kind(), kind);
       assert.deepEqual(
-        await p.publishNixImages(source, ADDON, "someone", password),
+        await p.publishNixImages(source, "someone", password),
         [],
         kind,
       );

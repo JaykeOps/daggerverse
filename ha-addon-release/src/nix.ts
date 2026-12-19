@@ -14,32 +14,32 @@ function targetOf(arch: string): Target {
   return { arch, ...architecture };
 }
 
-export async function buildNixImages(
+export async function buildImages<T extends { arch: string }>(
   source: Directory,
-  archs: string[],
+  images: T[],
   buildVersion: string,
-): Promise<[string, Container][]> {
-  const targets = archs.map(targetOf);
+): Promise<(T & { container: Container })[]> {
+  const targets = images.map((image) => targetOf(image.arch));
   return await Promise.all(
-    targets.map(async (target): Promise<[string, Container]> => [
-      target.arch,
-      (await buildNixImage(source, target))
+    images.map(async (image, i) => ({
+      ...image,
+      container: (await buildImage(source, targets[i]))
         .withLabel("io.hass.version", buildVersion),
-    ]),
+    })),
   );
 }
 
-async function buildNixImage(
+async function buildImage(
   source: Directory,
   { system, platform }: Target,
 ): Promise<Container> {
   const attr = `packages.${system}.addon-image`;
-  const nix = dag.container({ platform }).from(NIX_IMAGE);
-  const build = nix
+  const nixContainer = dag.container({ platform }).from(NIX_IMAGE);
+  const build = nixContainer
     .withMountedCache(
       "/nix",
       dag.cacheVolume(`ha-addon-release-${NIX_IMAGE}-${system}`),
-      { source: nix.directory("/nix") },
+      { source: nixContainer.directory("/nix") },
     )
     .withDirectory("/src", source)
     .withEnvVariable("ATTR", attr)
