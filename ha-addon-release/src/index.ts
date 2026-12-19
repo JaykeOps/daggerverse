@@ -18,6 +18,7 @@ import {
 import { parse } from "yaml";
 import { readConfig, withVersion } from "./addon.ts";
 import * as apply from "./apply.ts";
+import * as nix from "./nix.ts";
 import { releaseConfig, scanConfig } from "./cliff.ts";
 import {
   compare,
@@ -199,6 +200,80 @@ export class Plan {
             )
           ),
         ),
+    });
+  }
+
+  /**
+   * Build the add-on's images with Nix, one per architecture in its
+   * `config.yaml`, without pushing anything. Each is the flake's
+   * `packages.<system>.addon-image` (`amd64` is `x86_64-linux`, `aarch64` is
+   * `aarch64-linux`), built on that architecture's platform, with the
+   * `io.hass.version` label set to `buildVersion`. A `none` or `catch-up`
+   * plan has no `buildVersion`, so its images get no `io.hass.version`.
+   *
+   * @param source Repository whose root `flake.nix` exposes the add-on image
+   * as `packages.<system>.addon-image`, built with
+   * `dockerTools.buildLayeredImage`.
+   * @param addon Path of the add-on directory (the one holding `config.yaml`)
+   * inside the repository.
+   * @param rebuild Build each image again even if the engine's Nix store
+   * already has it, and fail if the result differs from the stored one: a
+   * reproducibility check. Only the image itself is rebuilt, not the
+   * packages it is built from.
+   */
+  @func()
+  async buildNixImages(
+    source: Directory,
+    addon: string,
+    rebuild = false,
+  ): Promise<Container[]> {
+    const { arch } = readConfig(
+      await source.file(`${addon}/config.yaml`).contents(),
+    );
+    const built = await nix.buildImages(
+      source,
+      arch.map((arch) => ({ arch })),
+      this.buildVersion,
+      rebuild,
+    );
+    return built.map(({ container }) => container);
+  }
+
+  /**
+   * Build this plan's images with Nix, as `buildNixImages` does, and push
+   * each to its `ref`. Returns the pushed references with their digests;
+   * pushes nothing unless the plan is a `release` (a `catch-up` reuses the
+   * images pushed for its tag).
+   *
+   * @param source Repository whose root `flake.nix` exposes the add-on image
+   * as `packages.<system>.addon-image`, built with
+   * `dockerTools.buildLayeredImage`.
+   * @param registryUsername User to log in to the images' registry as.
+   * @param registryPassword Password or token for the registry, e.g. a
+   * `GITHUB_TOKEN` with `packages: write` for GHCR.
+   */
+  @func({ cache: "never" })
+  async publishNixImages(
+    source: Directory,
+    registryUsername: string,
+    registryPassword: Secret,
+  ): Promise<string[]> {
+    const nothing = () => Promise.resolve([]);
+    return await this.byKind("publishNixImages", {
+      none: nothing,
+      "catch-up": nothing,
+      release: async () => {
+        const built = await nix.buildImages(
+          source,
+          this.images,
+          this.buildVersion,
+        );
+        return await Promise.all(
+          built.map(({ container, ref }) =>
+            apply.push(container, ref, registryUsername, registryPassword)
+          ),
+        );
+      },
     });
   }
 

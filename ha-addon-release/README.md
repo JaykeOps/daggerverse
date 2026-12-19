@@ -131,11 +131,63 @@ git and `gh` run in a digest-pinned Alpine container. The token is passed as a D
 secret and used as the HTTPS git password and `GH_TOKEN`. The apply functions are never
 cached, so each call really publishes.
 
+## Nix images
+
+An add-on can build its images with Nix instead of a Dockerfile. Its root `flake.nix`
+exposes the image as `packages.<system>.addon-image`, built with
+`dockerTools.buildLayeredImage` and carrying every label except `io.hass.version`.
+`config.yaml` still lists the architectures and the `image:` reference.
+
+```bash
+# Build the images without pushing them, e.g. in a pull request check.
+dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
+  plan --source=. --addon=typehass \
+  build-nix-images --source=. --addon=typehass
+
+# Build and push them in a Release, in place of publish-images.
+dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
+  plan --source=. --addon=typehass \
+  publish-nix-images --source=. \
+    --registry-username="$GITHUB_ACTOR" --registry-password=env:GITHUB_TOKEN
+```
+
+- `build-nix-images --source --addon` returns one Container per architecture in the
+  add-on's `config.yaml`, in its order, and pushes nothing. For each it maps the
+  architecture to a Nix system (`amd64` is `x86_64-linux`, `aarch64` is
+  `aarch64-linux`; other architectures fail, naming the architecture), runs
+  `nix build path:<source>#packages.<system>.addon-image` in a digest-pinned
+  `nixos/nix:2.36.0` container on that architecture's platform, imports the image and
+  adds the `io.hass.version` label set to `buildVersion`. A `none` or `catch-up` plan has
+  no `buildVersion`, so its images get no `io.hass.version` label. A flake without the
+  output fails, naming it. With `--rebuild`, each image is built again even if the engine's
+  Nix store already has it, and the build fails if the result differs: a reproducibility
+  check. Only the image itself is rebuilt, not the packages it is built from.
+- `publish-nix-images --source --registry-username --registry-password` is to
+  `build-nix-images` what `publish-images` is to a Dockerfile build: on a `release` plan it
+  pushes each image to its `ref` from `images` and returns the pushed refs with digests. A
+  `catch-up` or `none` plan builds and pushes nothing.
+
+`/nix` is kept in a cache volume per Nix system, so later builds on the same engine reuse
+the store. The volume is locked while a build uses it, so builds for the same system on one
+engine run one at a time and never write one Nix database at once. Building the same commit
+twice on the same engine gives the same image digests.
+
+`aarch64` images are built on `linux/arm64` under emulation on an `amd64` engine. The
+emulator bundled with the Dagger engine (QEMU 7.1) can't run a Nix built against glibc
+2.42 or later, which fails with `getting pseudoterminal attributes: Function not
+implemented`. Register a newer QEMU with the host kernel before the engine starts, e.g.
+with `docker/setup-qemu-action` in GitHub Actions.
+
 ## Tests
 
 Tests live in the `tests` Dagger module next to this one. Each test builds a throwaway
 git repository (and optionally its `origin/store` branch) inside a container, calls `plan`
 and checks only the returned plan.
+
+The Nix image tests add a tiny flake to the repository and call `build-nix-images` or
+`publish-nix-images` on the plan. They fetch nixpkgs and its build tools, so they need
+network access, and the `aarch64` one needs the emulation described under Nix images. No
+test pushes an image: the engine can't reach a registry run as a Dagger service.
 
 ```bash
 dagger -m ha-addon-release/tests call all                          # every test

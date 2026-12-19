@@ -8,12 +8,59 @@
  * Run every test with `dagger -m ha-addon-release/tests call all`, or a single one
  * with e.g. `dagger -m ha-addon-release/tests call no-tags-plans-first-release`.
  */
-import { dag, Directory, func, object } from "@dagger.io/dagger";
+import { Container, dag, Directory, func, object } from "@dagger.io/dagger";
 import type { HaAddonReleasePlan as Plan } from "@dagger.io/dagger";
 import assert from "node:assert/strict";
 
 const GIT_IMAGE = "alpine/git:v2.54.1";
 const ADDON = "myaddon";
+const NIX_SYSTEMS = ["x86_64-linux", "aarch64-linux"];
+const NIXPKGS = {
+  owner: "NixOS",
+  repo: "nixpkgs",
+  rev: "d233902339c02a9c334e7e593de68855ad26c4cb",
+  narHash: "sha256-30sZNZoA1cqF5JNO9fVX+wgiQYjB7HJqqJ4ztCDeBZE=",
+  lastModified: 1778869304,
+};
+const FLAKE_LOCK = JSON.stringify({
+  nodes: {
+    nixpkgs: {
+      locked: { ...NIXPKGS, type: "github" },
+      original: {
+        owner: NIXPKGS.owner,
+        repo: NIXPKGS.repo,
+        rev: NIXPKGS.rev,
+        type: "github",
+      },
+    },
+    root: { inputs: { nixpkgs: "nixpkgs" } },
+  },
+  root: "root",
+  version: 7,
+});
+
+function flake(packages: Record<string, string>): string {
+  const systems = NIX_SYSTEMS.map((s) => `"${s}"`).join(" ");
+  const attrs = Object.entries(packages)
+    .map(([name, expr]) => `${name} = ${expr};`)
+    .join(" ");
+  return `{
+  inputs.nixpkgs.url = "github:${NIXPKGS.owner}/${NIXPKGS.repo}/${NIXPKGS.rev}";
+  outputs = { nixpkgs, ... }: {
+    packages = nixpkgs.lib.genAttrs [ ${systems} ] (system:
+      let pkgs = nixpkgs.legacyPackages.\${system}; in { ${attrs} });
+  };
+}
+`;
+}
+
+const ADDON_IMAGE = `pkgs.dockerTools.buildLayeredImage {
+  name = "${ADDON}";
+  contents = [
+    (pkgs.runCommand "${ADDON}-src" { } "mkdir -p $out/app && cp -r \${./${ADDON}/src} $out/app/src")
+  ];
+  config.Labels = { "io.hass.type" = "addon"; };
+}`;
 
 /** A commit in a throwaway repository: a message and optionally a tag. */
 type Step = { commit: string; tag?: string };
@@ -31,12 +78,19 @@ type Step = { commit: string; tag?: string };
  */
 type Published = { store?: string[]; releases?: string[]; checkout?: string };
 
+type RepoContents = { arch?: string[]; flake?: string };
+
 /**
  * Build a git repository shaped like a Home Assistant add-on repository:
  * repository metadata at the root and the add-on (config, Dockerfile,
  * source, docs and icon) in its own directory. Each step makes one commit.
  */
-function repo(steps: Step[], published: Published = {}): Directory {
+function repo(
+  steps: Step[],
+  published: Published = {},
+  contents: RepoContents = {},
+): Directory {
+  const arch = contents.arch ?? ["amd64", "aarch64"];
   const storeTags = published.store ??
     steps.flatMap((s) => (s.tag ? [s.tag] : []));
   const history = steps
@@ -88,8 +142,7 @@ git update-ref refs/remotes/origin/store "$commit"`
         `description: "An add-on used in tests."`,
         ``,
         `arch:`,
-        `  - amd64`,
-        `  - aarch64`,
+        ...arch.map((a) => `  - ${a}`),
         ``,
         `startup: application`,
         ``,
@@ -100,6 +153,12 @@ git update-ref refs/remotes/origin/store "$commit"`
     .withNewFile(`/repo/${ADDON}/src/main.ts`, "console.log('hi');\n")
     .withNewFile(`/repo/${ADDON}/DOCS.md`, "# Docs\n")
     .withNewFile(`/repo/${ADDON}/icon.png`, "not really a png\n")
+    .with((c) =>
+      contents.flake
+        ? c.withNewFile("/repo/flake.nix", contents.flake)
+          .withNewFile("/repo/flake.lock", FLAKE_LOCK)
+        : c
+    )
     .withExec(["git", "init", "-q", "-b", "master"])
     .withExec(["git", "config", "user.email", "test@example.com"])
     .withExec(["git", "config", "user.name", "Test"])
@@ -121,13 +180,45 @@ function excludes(text: string, unexpected: string) {
   );
 }
 
-function plan(steps: Step[], published: Published = {}): Plan {
+function plan(
+  steps: Step[],
+  published: Published = {},
+  contents: RepoContents = {},
+): Plan {
   const { releases } = published;
   return dag.haAddonRelease().plan(
-    repo(steps, published),
+    repo(steps, published, contents),
     ADDON,
     releases ? { releases } : {},
   );
+}
+
+const FIX_SINCE_TAG: Step[] = [
+  { commit: "feat: first feature", tag: "v0.1.0" },
+  { commit: "fix: a bug" },
+];
+
+const DOCS_SINCE_TAG: Step[] = [
+  { commit: "feat: first feature", tag: "v0.1.0" },
+  { commit: "docs: explain things" },
+];
+
+function nixRelease(contents: RepoContents): { plan: Plan; source: Directory } {
+  return {
+    plan: plan(FIX_SINCE_TAG, {}, contents),
+    source: repo(FIX_SINCE_TAG, {}, contents),
+  };
+}
+
+async function manifestDigest(image: Container): Promise<string> {
+  const index = await dag
+    .container()
+    .from(GIT_IMAGE)
+    .withMountedFile("/image.tar", image.asTarball())
+    .withExec(["tar", "-xOf", "/image.tar", "index.json"])
+    .stdout();
+  return (JSON.parse(index) as { manifests: { digest: string }[] })
+    .manifests[0].digest;
 }
 
 async function storeFileList(p: Plan): Promise<string[]> {
@@ -202,6 +293,35 @@ export class Tests {
       [
         "rerunAfterNewerTagNeverReleasesItsVersionAgain",
         () => this.rerunAfterNewerTagNeverReleasesItsVersionAgain(),
+      ],
+      [
+        "nixImageCarriesTheBuildVersion",
+        () => this.nixImageCarriesTheBuildVersion(),
+      ],
+      [
+        "nixImageOfPlanWithoutReleaseHasNoVersionLabel",
+        () => this.nixImageOfPlanWithoutReleaseHasNoVersionLabel(),
+      ],
+      [
+        "nixImagesBuildEveryArchitecture",
+        () => this.nixImagesBuildEveryArchitecture(),
+      ],
+      [
+        "nixImagesFailOnArchitectureWithoutNixSystem",
+        () => this.nixImagesFailOnArchitectureWithoutNixSystem(),
+      ],
+      [
+        "nixImagesFailWithoutAddonImageOutput",
+        () => this.nixImagesFailWithoutAddonImageOutput(),
+      ],
+      ["nixImagesAreReproducible", () => this.nixImagesAreReproducible()],
+      [
+        "nixImageRebuildFailsWhenTheOutputDiffers",
+        () => this.nixImageRebuildFailsWhenTheOutputDiffers(),
+      ],
+      [
+        "nixImagesArePublishedOnlyOnRelease",
+        () => this.nixImagesArePublishedOnlyOnRelease(),
       ],
     ];
     const results = await Promise.allSettled(tests.map(([, t]) => t()));
@@ -378,10 +498,7 @@ export class Tests {
    */
   @func()
   async releaseUpToDateCreatesNoEarlierGithubRelease(): Promise<string> {
-    const p = plan([
-      { commit: "feat: first feature", tag: "v0.1.0" },
-      { commit: "fix: a bug" },
-    ], { releases: ["v0.1.0"] });
+    const p = plan(FIX_SINCE_TAG, { releases: ["v0.1.0"] });
     assert.equal(await p.kind(), "release");
     assert.deepEqual(await p.earlierGithubReleases(), []);
     return "ok";
@@ -528,10 +645,7 @@ export class Tests {
    */
   @func()
   async imagesAndBuildArgumentUseTheVersion(): Promise<string> {
-    const p = plan([
-      { commit: "feat: first feature", tag: "v0.1.0" },
-      { commit: "fix: a bug" },
-    ]);
+    const p = plan(FIX_SINCE_TAG);
     const images = await Promise.all(
       (await p.images()).map(async (i) => [await i.arch(), await i.ref()]),
     );
@@ -550,10 +664,7 @@ export class Tests {
    */
   @func()
   async storeHoldsOnlyWhatHomeAssistantReads(): Promise<string> {
-    const p = plan([
-      { commit: "feat: first feature", tag: "v0.1.0" },
-      { commit: "fix: a bug" },
-    ]);
+    const p = plan(FIX_SINCE_TAG);
     const store = await p.store();
     const files = (await store.glob("**/*"))
       .filter((f) => !f.endsWith("/"))
@@ -644,4 +755,181 @@ export class Tests {
     return "ok";
   }
 
+  /**
+   * `buildNixImages` builds the flake's `addon-image` for an architecture's
+   * platform, keeps the image's own labels and adds `io.hass.version` with
+   * the plan's build version.
+   */
+  @func()
+  async nixImageCarriesTheBuildVersion(): Promise<string> {
+    const { plan, source } = nixRelease({
+      arch: ["amd64"],
+      flake: flake({ "addon-image": ADDON_IMAGE }),
+    });
+    const [image] = await plan.buildNixImages(source, ADDON);
+    assert.equal(await image.platform(), "linux/amd64");
+    assert.equal(await image.label("io.hass.version"), "0.1.1");
+    assert.equal(await image.label("io.hass.type"), "addon");
+    return "ok";
+  }
+
+  /**
+   * A plan with no Release has no build version, so `buildNixImages` adds
+   * no `io.hass.version` label, as a pull request check builds such plans.
+   */
+  @func()
+  async nixImageOfPlanWithoutReleaseHasNoVersionLabel(): Promise<string> {
+    const contents = {
+      arch: ["amd64"],
+      flake: flake({ "addon-image": ADDON_IMAGE }),
+    };
+    const p = plan(DOCS_SINCE_TAG, {}, contents);
+    assert.equal(await p.kind(), "none");
+    const [image] = await p.buildNixImages(
+      repo(DOCS_SINCE_TAG, {}, contents),
+      ADDON,
+    );
+    const labels = await Promise.all(
+      (await image.labels()).map((label) => label.name()),
+    );
+    assert.ok(labels.includes("io.hass.type"), "keeps the image's labels");
+    excludes(labels.join("\n"), "io.hass.version");
+    return "ok";
+  }
+
+  /**
+   * `buildNixImages` builds one image per architecture in `config.yaml`, in
+   * its order, `aarch64` for `linux/arm64` under emulation.
+   */
+  @func()
+  async nixImagesBuildEveryArchitecture(): Promise<string> {
+    const { plan, source } = nixRelease({
+      flake: flake({ "addon-image": ADDON_IMAGE }),
+    });
+    const images = await plan.buildNixImages(source, ADDON);
+    const built = await Promise.all(images.map(async (image) => [
+      await image.platform(),
+      await image.label("io.hass.version"),
+    ]));
+    assert.deepEqual(built, [
+      ["linux/amd64", "0.1.1"],
+      ["linux/arm64", "0.1.1"],
+    ]);
+    return "ok";
+  }
+
+  /**
+   * An architecture with no Nix system fails `buildNixImages`, naming the
+   * architecture.
+   */
+  @func()
+  async nixImagesFailOnArchitectureWithoutNixSystem(): Promise<string> {
+    const { plan, source } = nixRelease({
+      arch: ["amd64", "armv7"],
+      flake: flake({ "addon-image": ADDON_IMAGE }),
+    });
+    await assert.rejects(
+      plan.buildNixImages(source, ADDON),
+      (e: Error) => {
+        includes(e.message, `no Nix system for architecture "armv7"`);
+        return true;
+      },
+    );
+    return "ok";
+  }
+
+  /** A flake without `addon-image` fails `buildNixImages`, naming the output. */
+  @func()
+  async nixImagesFailWithoutAddonImageOutput(): Promise<string> {
+    const { plan, source } = nixRelease({
+      arch: ["amd64"],
+      flake: flake({ "other-image": ADDON_IMAGE }),
+    });
+    await assert.rejects(
+      plan.buildNixImages(source, ADDON),
+      (e: Error) => {
+        includes(
+          e.message,
+          "the flake has no packages.x86_64-linux.addon-image output",
+        );
+        return true;
+      },
+    );
+    return "ok";
+  }
+
+  /**
+   * Building the same commit twice on the same engine gives the same image
+   * digests. The image holds the add-on's source, and the second build
+   * really rebuilds it and fails if the result differs from the first.
+   */
+  @func()
+  async nixImagesAreReproducible(): Promise<string> {
+    const { plan, source } = nixRelease({
+      arch: ["amd64"],
+      flake: flake({ "addon-image": ADDON_IMAGE }),
+    });
+    const [first] = await plan.buildNixImages(source, ADDON);
+    assert.equal(
+      await first.file("/app/src/main.ts").contents(),
+      "console.log('hi');\n",
+    );
+    const [second] = await plan.buildNixImages(source, ADDON, {
+      rebuild: true,
+    });
+    const digest = await manifestDigest(first);
+    assert.match(digest, /^sha256:[0-9a-f]{64}$/);
+    assert.equal(await manifestDigest(second), digest);
+    return "ok";
+  }
+
+  /**
+   * A rebuild really builds the image again: an output that differs on
+   * every build fails it, naming the output.
+   */
+  @func()
+  async nixImageRebuildFailsWhenTheOutputDiffers(): Promise<string> {
+    const { plan, source } = nixRelease({
+      arch: ["amd64"],
+      flake: flake({
+        "addon-image": `pkgs.runCommand "image.tar.gz" { } "date +%s%N > $out"`,
+      }),
+    });
+    await plan.buildNixImages(source, ADDON);
+    await assert.rejects(
+      plan.buildNixImages(source, ADDON, { rebuild: true }),
+      (e: Error) => {
+        includes(e.message, "packages.x86_64-linux.addon-image");
+        includes(e.message, "may not be deterministic");
+        return true;
+      },
+    );
+    return "ok";
+  }
+
+  /**
+   * `publishNixImages` pushes nothing, and builds nothing, unless the plan
+   * is a `release`: a `catch-up` reuses the images pushed for its tag.
+   */
+  @func()
+  async nixImagesArePublishedOnlyOnRelease(): Promise<string> {
+    const contents = { flake: flake({ "addon-image": ADDON_IMAGE }) };
+    const password = dag.setSecret("registry-password", "not-a-token");
+    for (
+      const [kind, published] of [
+        ["none", {}],
+        ["catch-up", { store: [] }],
+      ] as const
+    ) {
+      const source = repo(DOCS_SINCE_TAG, published, contents);
+      const p = plan(DOCS_SINCE_TAG, published, contents);
+      assert.equal(await p.kind(), kind);
+      assert.deepEqual(
+        await p.publishNixImages(source, "someone", password),
+        [],
+        kind,
+      );
+    }
+    return "ok";
+  }
 }
