@@ -1,4 +1,10 @@
-import { Container, dag, Directory, ReturnType } from "@dagger.io/dagger";
+import {
+  CacheSharingMode,
+  Container,
+  dag,
+  Directory,
+  ReturnType,
+} from "@dagger.io/dagger";
 import { Architecture, ARCHITECTURES } from "./architecture.ts";
 
 const NIX_IMAGE =
@@ -47,7 +53,10 @@ async function buildImage(
     .withMountedCache(
       "/nix",
       dag.cacheVolume(`ha-addon-release-${NIX_IMAGE}-${system}`),
-      { source: nixContainer.directory("/nix") },
+      {
+        source: nixContainer.directory("/nix"),
+        sharing: CacheSharingMode.Locked,
+      },
     )
     .withDirectory("/src", source)
     .withEnvVariable("ATTR", attr)

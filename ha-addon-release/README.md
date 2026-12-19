@@ -166,7 +166,8 @@ dagger -m github.com/JaykeOps/daggerverse/ha-addon-release@<version> call \
   `catch-up` or `none` plan builds and pushes nothing.
 
 `/nix` is kept in a cache volume per Nix system, so later builds on the same engine reuse
-the store. Building the same commit twice on the same engine gives the same image digests.
+the store. The volume is locked while a build uses it, so builds for the same system on one
+engine run one at a time and never write one Nix database at once. Building the same commit twice on the same engine gives the same image digests.
 
 `aarch64` images are built on `linux/arm64` under emulation on an `amd64` engine. The
 emulator bundled with the Dagger engine (QEMU 7.1) can't run a Nix built against glibc
