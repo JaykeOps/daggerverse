@@ -18,6 +18,7 @@ import {
 import { parse } from "yaml";
 import { readConfig, withVersion } from "./addon.ts";
 import * as apply from "./apply.ts";
+import * as nix from "./nix.ts";
 import { releaseConfig, scanConfig } from "./cliff.ts";
 import {
   compare,
@@ -203,6 +204,24 @@ export class Plan {
   }
 
   /**
+   * Build the add-on's images with Nix, one per architecture in its
+   * `config.yaml`, without pushing anything. Each is the flake's
+   * `packages.<system>.addon-image` (`amd64` is `x86_64-linux`, `aarch64` is
+   * `aarch64-linux`), built on that architecture's platform, with the
+   * `io.hass.version` label set to `buildVersion`.
+   *
+   * @param source Repository whose root `flake.nix` exposes the add-on image
+   * as `packages.<system>.addon-image`, built with
+   * `dockerTools.buildLayeredImage`.
+   * @param addon Path of the add-on directory (the one holding `config.yaml`)
+   * inside the repository.
+   */
+  @func()
+  async buildNixImages(source: Directory, addon: string): Promise<Container[]> {
+    return (await this.nixImages(source, addon)).map(([, image]) => image);
+  }
+
+  /**
    * Publish this plan on GitHub, in order: push `tag` on the commit checked
    * out in `source`, append one commit holding exactly `store` to the
    * `store` branch (creating it on the first Release), create the
@@ -326,6 +345,16 @@ export class Plan {
       this.notes,
       token,
     );
+  }
+
+  private async nixImages(
+    source: Directory,
+    addon: string,
+  ): Promise<[string, Container][]> {
+    const { arch } = readConfig(
+      await source.file(`${addon}/config.yaml`).contents(),
+    );
+    return await nix.buildNixImages(source, arch, this.buildVersion);
   }
 
   /**

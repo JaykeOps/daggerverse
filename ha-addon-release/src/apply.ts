@@ -22,7 +22,7 @@ const BOT_NAME = "github-actions[bot]";
 const BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com";
 
 /** Home Assistant architecture names and the platforms their images are built for. */
-const PLATFORMS: Record<string, Platform> = {
+export const PLATFORMS: Record<string, Platform> = {
   amd64: "linux/amd64" as Platform,
   aarch64: "linux/arm64" as Platform,
 };
