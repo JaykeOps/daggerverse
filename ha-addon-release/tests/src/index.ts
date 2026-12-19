@@ -56,6 +56,9 @@ function flake(packages: Record<string, string>): string {
 
 const ADDON_IMAGE = `pkgs.dockerTools.buildLayeredImage {
   name = "${ADDON}";
+  contents = [
+    (pkgs.runCommand "${ADDON}-src" { } "mkdir -p $out/app && cp -r \${./${ADDON}/src} $out/app/src")
+  ];
   config.Labels = { "io.hass.type" = "addon"; };
 }`;
 
@@ -857,23 +860,26 @@ export class Tests {
 
   /**
    * Building the same commit twice on the same engine gives the same image
-   * digests. The two checkouts differ only in an untracked file, so the
-   * engine can't reuse the first build's result for the second.
+   * digests. The image holds the add-on's source, and the second build
+   * really rebuilds it and fails if the result differs from the first.
    */
   @func()
   async nixImagesAreReproducible(): Promise<string> {
-    const source = repo(FIX_SINCE_TAG, {}, {
+    const { plan, source } = nixRelease({
       arch: ["amd64"],
       flake: flake({ "addon-image": ADDON_IMAGE }),
     });
-    const digests = await Promise.all(["first", "second"].map(async (run) => {
-      const checkout = source.withNewFile("untracked.txt", run);
-      const plan = dag.haAddonRelease().plan(checkout, ADDON);
-      const [image] = await plan.buildNixImages(checkout, ADDON);
-      return await manifestDigest(image);
-    }));
-    assert.match(digests[0], /^sha256:[0-9a-f]{64}$/);
-    assert.equal(digests[1], digests[0]);
+    const [first] = await plan.buildNixImages(source, ADDON);
+    assert.equal(
+      await first.file("/app/src/main.ts").contents(),
+      "console.log('hi');\n",
+    );
+    const [second] = await plan.buildNixImages(source, ADDON, {
+      rebuild: true,
+    });
+    const digest = await manifestDigest(first);
+    assert.match(digest, /^sha256:[0-9a-f]{64}$/);
+    assert.equal(await manifestDigest(second), digest);
     return "ok";
   }
 
