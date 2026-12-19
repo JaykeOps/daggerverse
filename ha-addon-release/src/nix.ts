@@ -73,7 +73,6 @@ async function buildImage(
 
 const BUILD_SCRIPT = `
 out=$(nix --extra-experimental-features "nix-command flakes" \\
-  --option filter-syscalls false \\
   build --no-link --print-out-paths "path:/src#$ATTR")
 cp "$out" /image.tar.gz
 `;
