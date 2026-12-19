@@ -75,7 +75,7 @@ type Step = { commit: string; tag?: string };
  */
 type Published = { store?: string[]; releases?: string[]; checkout?: string };
 
-type Build = { arch?: string[]; flake?: string };
+type RepoContents = { arch?: string[]; flake?: string };
 
 /**
  * Build a git repository shaped like a Home Assistant add-on repository:
@@ -85,9 +85,9 @@ type Build = { arch?: string[]; flake?: string };
 function repo(
   steps: Step[],
   published: Published = {},
-  build: Build = {},
+  contents: RepoContents = {},
 ): Directory {
-  const arch = build.arch ?? ["amd64", "aarch64"];
+  const arch = contents.arch ?? ["amd64", "aarch64"];
   const storeTags = published.store ??
     steps.flatMap((s) => (s.tag ? [s.tag] : []));
   const history = steps
@@ -151,8 +151,8 @@ git update-ref refs/remotes/origin/store "$commit"`
     .withNewFile(`/repo/${ADDON}/DOCS.md`, "# Docs\n")
     .withNewFile(`/repo/${ADDON}/icon.png`, "not really a png\n")
     .with((c) =>
-      build.flake
-        ? c.withNewFile("/repo/flake.nix", build.flake)
+      contents.flake
+        ? c.withNewFile("/repo/flake.nix", contents.flake)
           .withNewFile("/repo/flake.lock", FLAKE_LOCK)
         : c
     )
@@ -177,23 +177,34 @@ function excludes(text: string, unexpected: string) {
   );
 }
 
-function plan(steps: Step[], published: Published = {}): Plan {
+function plan(
+  steps: Step[],
+  published: Published = {},
+  contents: RepoContents = {},
+): Plan {
   const { releases } = published;
   return dag.haAddonRelease().plan(
-    repo(steps, published),
+    repo(steps, published, contents),
     ADDON,
     releases ? { releases } : {},
   );
 }
 
-const RELEASING: Step[] = [
+const FIX_SINCE_TAG: Step[] = [
   { commit: "feat: first feature", tag: "v0.1.0" },
   { commit: "fix: a bug" },
 ];
 
-function nixRelease(build: Build): { plan: Plan; source: Directory } {
-  const source = repo(RELEASING, {}, build);
-  return { plan: dag.haAddonRelease().plan(source, ADDON), source };
+const DOCS_SINCE_TAG: Step[] = [
+  { commit: "feat: first feature", tag: "v0.1.0" },
+  { commit: "docs: explain things" },
+];
+
+function nixRelease(contents: RepoContents): { plan: Plan; source: Directory } {
+  return {
+    plan: plan(FIX_SINCE_TAG, {}, contents),
+    source: repo(FIX_SINCE_TAG, {}, contents),
+  };
 }
 
 async function manifestDigest(image: Container): Promise<string> {
@@ -476,10 +487,7 @@ export class Tests {
    */
   @func()
   async releaseUpToDateCreatesNoEarlierGithubRelease(): Promise<string> {
-    const p = plan([
-      { commit: "feat: first feature", tag: "v0.1.0" },
-      { commit: "fix: a bug" },
-    ], { releases: ["v0.1.0"] });
+    const p = plan(FIX_SINCE_TAG, { releases: ["v0.1.0"] });
     assert.equal(await p.kind(), "release");
     assert.deepEqual(await p.earlierGithubReleases(), []);
     return "ok";
@@ -626,10 +634,7 @@ export class Tests {
    */
   @func()
   async imagesAndBuildArgumentUseTheVersion(): Promise<string> {
-    const p = plan([
-      { commit: "feat: first feature", tag: "v0.1.0" },
-      { commit: "fix: a bug" },
-    ]);
+    const p = plan(FIX_SINCE_TAG);
     const images = await Promise.all(
       (await p.images()).map(async (i) => [await i.arch(), await i.ref()]),
     );
@@ -648,10 +653,7 @@ export class Tests {
    */
   @func()
   async storeHoldsOnlyWhatHomeAssistantReads(): Promise<string> {
-    const p = plan([
-      { commit: "feat: first feature", tag: "v0.1.0" },
-      { commit: "fix: a bug" },
-    ]);
+    const p = plan(FIX_SINCE_TAG);
     const store = await p.store();
     const files = (await store.glob("**/*"))
       .filter((f) => !f.endsWith("/"))
@@ -828,7 +830,7 @@ export class Tests {
    */
   @func()
   async nixImagesAreReproducible(): Promise<string> {
-    const source = repo(RELEASING, {}, {
+    const source = repo(FIX_SINCE_TAG, {}, {
       arch: ["amd64"],
       flake: flake({ "addon-image": ADDON_IMAGE }),
     });
@@ -849,7 +851,7 @@ export class Tests {
    */
   @func()
   async nixImagesArePublishedOnlyOnRelease(): Promise<string> {
-    const build = { flake: flake({ "addon-image": ADDON_IMAGE }) };
+    const contents = { flake: flake({ "addon-image": ADDON_IMAGE }) };
     const password = dag.setSecret("registry-password", "not-a-token");
     for (
       const [kind, published] of [
@@ -857,11 +859,8 @@ export class Tests {
         ["catch-up", { store: [] }],
       ] as const
     ) {
-      const source = repo([
-        { commit: "feat: first feature", tag: "v0.1.0" },
-        { commit: "docs: explain things" },
-      ], published, build);
-      const p = dag.haAddonRelease().plan(source, ADDON);
+      const source = repo(DOCS_SINCE_TAG, published, contents);
+      const p = plan(DOCS_SINCE_TAG, published, contents);
       assert.equal(await p.kind(), kind);
       assert.deepEqual(
         await p.publishNixImages(source, ADDON, "someone", password),
